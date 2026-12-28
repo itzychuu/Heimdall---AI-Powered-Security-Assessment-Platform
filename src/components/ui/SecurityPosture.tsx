@@ -20,27 +20,27 @@ interface SeverityData {
 const postureData: SeverityData[] = [
   {
     severity: "Critical",
-    findings: 2,
+    findings: 0,
     color: "#C95C5C",
   },
   {
     severity: "High",
-    findings: 8,
+    findings: 0,
     color: "#C98A5C",
   },
   {
     severity: "Medium",
-    findings: 15,
+    findings: 0,
     color: "#C9A45C",
   },
   {
     severity: "Low",
-    findings: 9,
+    findings: 0,
     color: "#8F887C",
   },
   {
     severity: "Info",
-    findings: 3,
+    findings: 0,
     color: "#6F777D",
   },
 ];

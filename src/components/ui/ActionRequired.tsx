@@ -15,29 +15,7 @@ interface ActionItem {
   action: string;
 }
 
-const actionItems: ActionItem[] = [
-  {
-    id: 1,
-    type: "critical",
-    title: "SQL Injection",
-    description: "api.example.com",
-    action: "Review finding",
-  },
-  {
-    id: 2,
-    type: "high",
-    title: "Authentication Bypass",
-    description: "admin.example.com",
-    action: "Review finding",
-  },
-  {
-    id: 3,
-    type: "scan",
-    title: "Network Assessment",
-    description: "Scan requires attention",
-    action: "Open scan",
-  },
-];
+const actionItems: ActionItem[] = [];
 
 function ActionIcon({ type }: { type: ActionItem["type"] }) {
   if (type === "critical") {
@@ -65,30 +43,34 @@ export default function ActionRequired() {
       </div>
 
       <div className="action-list">
-        {actionItems.map((item) => (
-          <button
-            key={item.id}
-            className={`action-item action-${item.type}`}
-          >
-            <div className="action-icon">
-              <ActionIcon type={item.type} />
-            </div>
+        {actionItems.length === 0 ? (
+          <p>No items require attention.</p>
+        ) : (
+          actionItems.map((item) => (
+            <button
+              key={item.id}
+              className={`action-item action-${item.type}`}
+            >
+              <div className="action-icon">
+                <ActionIcon type={item.type} />
+              </div>
 
-            <div className="action-content">
-              <span className="action-title">
-                {item.title}
-              </span>
+              <div className="action-content">
+                <span className="action-title">
+                  {item.title}
+                </span>
 
-              <span className="action-description">
-                {item.description}
-              </span>
-            </div>
+                <span className="action-description">
+                  {item.description}
+                </span>
+              </div>
 
-            <div className="action-arrow">
-              <ArrowRight size={16} />
-            </div>
-          </button>
-        ))}
+              <div className="action-arrow">
+                <ArrowRight size={16} />
+              </div>
+            </button>
+          ))
+        )}
       </div>
 
       <button className="action-view-all">

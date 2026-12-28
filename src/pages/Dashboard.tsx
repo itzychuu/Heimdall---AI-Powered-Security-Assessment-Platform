@@ -20,40 +20,36 @@ export default function Dashboard() {
       <div className="metric-grid">
         <MetricCard
           label="Projects"
-          value={12}
+          value={0}
           description="Active projects"
           icon={<FolderKanban size={18} />}
         />
 
         <MetricCard
           label="Targets"
-          value={24}
+          value={0}
           description="Monitored targets"
           icon={<Target size={18} />}
         />
 
         <MetricCard
           label="Active Scans"
-          value={3}
+          value={0}
           description="Currently running"
           icon={<ScanLine size={18} />}
         />
 
         <MetricCard
           label="Findings"
-          value={37}
+          value={0}
           description="Discovered findings"
-          trend="+7 this week"
-          trendPositive={true}
           icon={<ShieldAlert size={18} />}
         />
 
         <MetricCard
           label="Critical"
-          value={2}
+          value={0}
           description="Require attention"
-          trend="Immediate"
-          trendPositive={false}
           icon={<AlertTriangle size={18} />}
         />
       </div>

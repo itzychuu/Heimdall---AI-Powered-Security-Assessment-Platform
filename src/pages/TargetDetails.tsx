@@ -2,92 +2,15 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import type { Target } from "../types/target";
 
-const targets: Target[] = [
-  {
-    id: "target-001",
-    name: "https://shop.example.com",
-    type: "Web Application",
-    project: "E-Commerce Platform",
-    findings: 12,
-    critical: 2,
-    lastScanned: "Today, 09:42",
-    status: "Active",
-  },
-  {
-    id: "target-002",
-    name: "https://api.example.com",
-    type: "API",
-    project: "E-Commerce Platform",
-    findings: 8,
-    critical: 1,
-    lastScanned: "Today, 08:17",
-    status: "Active",
-  },
-  {
-    id: "target-003",
-    name: "192.168.1.0/24",
-    type: "Network",
-    project: "Internal Infrastructure",
-    findings: 21,
-    critical: 1,
-    lastScanned: "Today, 07:31",
-    status: "Active",
-  },
-  {
-    id: "target-004",
-    name: "api.internal.local",
-    type: "API",
-    project: "API Security Assessment",
-    findings: 6,
-    critical: 0,
-    lastScanned: "Yesterday, 18:31",
-    status: "Paused",
-  },
-  {
-    id: "target-005",
-    name: "10.10.20.15",
-    type: "Host",
-    project: "Internal Infrastructure",
-    findings: 4,
-    critical: 0,
-    lastScanned: "Yesterday, 16:04",
-    status: "Active",
-  },
-  {
-    id: "target-006",
-    name: "https://legacy.example.com",
-    type: "Web Application",
-    project: "Legacy System Audit",
-    findings: 9,
-    critical: 0,
-    lastScanned: "May 17, 2026",
-    status: "Inactive",
-  },
-];
+const targets: Target[] = [];
 
-const recentScans = [
-  {
-    name: "Web App Assessment",
-    type: "Web Application",
-    status: "Running",
-    progress: 68,
-    started: "Today, 09:42",
-  },
-  {
-    name: "API Security Test",
-    type: "API Security",
-    status: "Completed",
-    progress: 100,
-    started: "Yesterday, 16:20",
-  },
-  {
-    name: "Authentication Assessment",
-    type: "Authentication",
-    status: "Completed",
-    progress: 100,
-    started: "May 16, 2026",
-  },
-];
+const recentScans: Array<{
+  name: string;
+  type: string;
+  status: string;
+  progress: number;
+  started: string;
+}> = [];
 
 function TargetIcon({ type }: { type: Target["type"] }) {
   return (
@@ -192,7 +115,7 @@ export default function TargetDetails() {
 
         <div className="card target-metric-card">
           <span className="target-metric-label">Scans</span>
-          <strong>24</strong>
+          <strong>0</strong>
           <span className="target-metric-description">
             Total assessments
           </span>

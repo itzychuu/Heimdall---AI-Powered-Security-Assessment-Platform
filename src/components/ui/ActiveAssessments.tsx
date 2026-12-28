@@ -18,38 +18,7 @@ interface Assessment {
   elapsed: string;
 }
 
-const assessments: Assessment[] = [
-  {
-    id: 1,
-    name: "Web App Assessment",
-    target: "https://api.example.com",
-    type: "web",
-    progress: 68,
-    stage: "Enumeration",
-    status: "running",
-    elapsed: "14:32",
-  },
-  {
-    id: 2,
-    name: "Network Assessment",
-    target: "192.168.1.0/24",
-    type: "network",
-    progress: 42,
-    stage: "Port Discovery",
-    status: "running",
-    elapsed: "08:17",
-  },
-  {
-    id: 3,
-    name: "API Security Test",
-    target: "api.internal.local",
-    type: "web",
-    progress: 18,
-    stage: "Discovery",
-    status: "running",
-    elapsed: "03:41",
-  },
-];
+const assessments: Assessment[] = [];
 
 function AssessmentIcon({
   type,
@@ -81,58 +50,62 @@ export default function ActiveAssessments() {
       </div>
 
       <div className="assessment-list">
-        {assessments.map((assessment) => (
-          <button
-            key={assessment.id}
-            className="assessment-item"
-          >
-            <div className="assessment-icon">
-              <AssessmentIcon type={assessment.type} />
-            </div>
-
-            <div className="assessment-info">
-              <div className="assessment-title-row">
-                <span className="assessment-title">
-                  {assessment.name}
-                </span>
-
-                <span className="assessment-status">
-                  <span className="status-dot" />
-                  Running
-                </span>
+        {assessments.length === 0 ? (
+          <p>No active assessments.</p>
+        ) : (
+          assessments.map((assessment) => (
+            <button
+              key={assessment.id}
+              className="assessment-item"
+            >
+              <div className="assessment-icon">
+                <AssessmentIcon type={assessment.type} />
               </div>
 
-              <span className="assessment-target">
-                {assessment.target}
-              </span>
+              <div className="assessment-info">
+                <div className="assessment-title-row">
+                  <span className="assessment-title">
+                    {assessment.name}
+                  </span>
 
-              <div className="assessment-progress-row">
-                <div className="assessment-progress">
-                  <div
-                    className="assessment-progress-bar"
-                    style={{
-                      width: `${assessment.progress}%`,
-                    }}
-                  />
+                  <span className="assessment-status">
+                    <span className="status-dot" />
+                    Running
+                  </span>
                 </div>
 
-                <span className="assessment-progress-value">
-                  {assessment.progress}%
+                <span className="assessment-target">
+                  {assessment.target}
                 </span>
+
+                <div className="assessment-progress-row">
+                  <div className="assessment-progress">
+                    <div
+                      className="assessment-progress-bar"
+                      style={{
+                        width: `${assessment.progress}%`,
+                      }}
+                    />
+                  </div>
+
+                  <span className="assessment-progress-value">
+                    {assessment.progress}%
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <div className="assessment-meta">
-              <span>{assessment.stage}</span>
-              <span>{assessment.elapsed}</span>
-            </div>
+              <div className="assessment-meta">
+                <span>{assessment.stage}</span>
+                <span>{assessment.elapsed}</span>
+              </div>
 
-            <ArrowRight
-              className="assessment-arrow"
-              size={16}
-            />
-          </button>
-        ))}
+              <ArrowRight
+                className="assessment-arrow"
+                size={16}
+              />
+            </button>
+          ))
+        )}
       </div>
 
       <button className="assessment-view-all">

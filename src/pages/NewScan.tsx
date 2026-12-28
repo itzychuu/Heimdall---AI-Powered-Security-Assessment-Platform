@@ -160,12 +160,6 @@ const tools: ToolDefinition[] = [
     },
 ];
 
-const projects = [
-    "E-Commerce Platform",
-    "Internal Infrastructure",
-    "Legacy System Audit",
-];
-
 function parseArguments(value: string): string[] {
     const matches =
         value.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
@@ -227,7 +221,7 @@ export default function NewScan() {
 
     const [name, setName] = useState("");
     const [project, setProject] =
-        useState(projects[0]);
+        useState("");
 
     const [scanType, setScanType] =
         useState<ScanType>("Network");
@@ -335,7 +329,7 @@ export default function NewScan() {
             target: trimmedTarget,
             target_type:
                 scanType,
-            project,
+            project: project.trim() || "Default",
             tool_id:
                 selectedTool.id,
             scan_options:
@@ -435,9 +429,11 @@ export default function NewScan() {
                                 Project
                             </label>
 
-                            <select
+                            <input
                                 id="scan-project"
+                                type="text"
                                 value={project}
+                                placeholder="Default"
                                 disabled={
                                     isRunning
                                 }
@@ -447,18 +443,7 @@ export default function NewScan() {
                                             .value,
                                     )
                                 }
-                            >
-                                {projects.map(
-                                    (item) => (
-                                        <option
-                                            key={item}
-                                            value={item}
-                                        >
-                                            {item}
-                                        </option>
-                                    ),
-                                )}
-                            </select>
+                            />
                         </div>
 
                         <div className="form-field">

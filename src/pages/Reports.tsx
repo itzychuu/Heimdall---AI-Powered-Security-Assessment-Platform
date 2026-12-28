@@ -23,40 +23,7 @@ interface SecurityReport {
   date: string;
 }
 
-const reports: SecurityReport[] = [
-  {
-    id: "report-001",
-    name: "Web Application Security Assessment",
-    project: "Web Application Audit",
-    findings: 12,
-    status: "Ready",
-    date: "Aug 28, 2026",
-  },
-  {
-    id: "report-002",
-    name: "Network Security Assessment",
-    project: "Internal Network Assessment",
-    findings: 7,
-    status: "Ready",
-    date: "Aug 26, 2026",
-  },
-  {
-    id: "report-003",
-    name: "External Attack Surface Assessment",
-    project: "External Infrastructure",
-    findings: 18,
-    status: "Draft",
-    date: "Aug 24, 2026",
-  },
-  {
-    id: "report-004",
-    name: "Vulnerability Assessment Report",
-    project: "Security Assessment",
-    findings: 23,
-    status: "Generating",
-    date: "Aug 22, 2026",
-  },
-];
+const reports: SecurityReport[] = [];
 
 function ReportStatus({
   status,

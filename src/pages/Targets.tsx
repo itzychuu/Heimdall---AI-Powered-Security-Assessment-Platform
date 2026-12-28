@@ -6,68 +6,7 @@ import type {
   TargetType,
 } from "../types/target";
 
-const initialTargets: Target[] = [
-  {
-    id: "target-001",
-    name: "https://shop.example.com",
-    type: "Web Application",
-    project: "E-Commerce Platform",
-    findings: 12,
-    critical: 2,
-    lastScanned: "Today, 09:42",
-    status: "Active",
-  },
-  {
-    id: "target-002",
-    name: "https://api.example.com",
-    type: "API",
-    project: "E-Commerce Platform",
-    findings: 8,
-    critical: 1,
-    lastScanned: "Today, 08:17",
-    status: "Active",
-  },
-  {
-    id: "target-003",
-    name: "192.168.1.0/24",
-    type: "Network",
-    project: "Internal Infrastructure",
-    findings: 21,
-    critical: 1,
-    lastScanned: "Today, 07:31",
-    status: "Active",
-  },
-  {
-    id: "target-004",
-    name: "api.internal.local",
-    type: "API",
-    project: "API Security Assessment",
-    findings: 6,
-    critical: 0,
-    lastScanned: "Yesterday, 18:31",
-    status: "Paused",
-  },
-  {
-    id: "target-005",
-    name: "10.10.20.15",
-    type: "Host",
-    project: "Internal Infrastructure",
-    findings: 4,
-    critical: 0,
-    lastScanned: "Yesterday, 16:04",
-    status: "Active",
-  },
-  {
-    id: "target-006",
-    name: "https://legacy.example.com",
-    type: "Web Application",
-    project: "Legacy System Audit",
-    findings: 9,
-    critical: 0,
-    lastScanned: "May 17, 2026",
-    status: "Inactive",
-  },
-];
+const initialTargets: Target[] = [];
 
 const targetTypes: Array<"All types" | TargetType> = [
   "All types",
@@ -82,15 +21,6 @@ const targetStatuses: Array<"All statuses" | TargetStatus> = [
   "Active",
   "Paused",
   "Inactive",
-];
-
-const projects = [
-  "E-Commerce Platform",
-  "Internal Infrastructure",
-  "Mobile Banking App",
-  "Cloud Environment",
-  "Legacy System Audit",
-  "API Security Assessment",
 ];
 
 function TargetIcon({ type }: { type: TargetType }) {
@@ -126,7 +56,7 @@ function AddTargetModal({
 }: AddTargetModalProps) {
   const [name, setName] = useState("");
   const [type, setType] = useState<TargetType>("Web Application");
-  const [project, setProject] = useState(projects[0]);
+  const [project, setProject] = useState("");
   const [error, setError] = useState("");
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -253,22 +183,15 @@ function AddTargetModal({
                   Project
                 </label>
 
-                <select
+                <input
                   id="target-project"
+                  type="text"
                   value={project}
                   onChange={(event) =>
                     setProject(event.target.value)
                   }
-                >
-                  {projects.map((projectName) => (
-                    <option
-                      key={projectName}
-                      value={projectName}
-                    >
-                      {projectName}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Default"
+                />
               </div>
             </div>
           </div>

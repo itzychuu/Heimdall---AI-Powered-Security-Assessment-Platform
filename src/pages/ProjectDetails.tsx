@@ -2,44 +2,18 @@ import { Link, useParams } from "react-router-dom";
 
 import { projects } from "../data/projects";
 
-const targets = [
-  {
-    target: "https://shop.example.com",
-    type: "Web Application",
-    status: "Active",
-  },
-  {
-    target: "https://api.example.com",
-    type: "API",
-    status: "Active",
-  },
-  {
-    target: "192.168.1.0/24",
-    type: "Network",
-    status: "Active",
-  },
-];
+const targets: Array<{
+  target: string;
+  type: string;
+  status: string;
+}> = [];
 
-const recentScans = [
-  {
-    name: "Web App Assessment",
-    target: "https://shop.example.com",
-    status: "Running",
-    progress: 68,
-  },
-  {
-    name: "Network Assessment",
-    target: "192.168.1.0/24",
-    status: "Completed",
-    progress: 100,
-  },
-  {
-    name: "API Security Test",
-    target: "https://api.example.com",
-    status: "Completed",
-    progress: 100,
-  },
-];
+const recentScans: Array<{
+  name: string;
+  target: string;
+  status: string;
+  progress: number;
+}> = [];
 
 export default function ProjectDetails() {
   const { projectId } = useParams();
