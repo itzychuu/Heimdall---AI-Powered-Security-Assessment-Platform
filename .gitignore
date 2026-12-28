@@ -112,4 +112,4 @@ htmlcov/
 *.dmg
 *.deb
 *.AppImage
-data/
+/data/

@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Bot,
   Check,
   ChevronRight,
+  Database,
   FolderOpen,
   Info,
+  KeyRound,
   Monitor,
   Palette,
   RefreshCw,
@@ -15,6 +18,10 @@ import {
 } from "lucide-react";
 
 import "../styles/settings.css";
+
+interface AppSettings {
+  nvd_api_key: string;
+}
 
 type SettingsSection =
   | "General"
@@ -93,6 +100,100 @@ export default function Settings() {
 
   const [aiProvider, setAiProvider] =
     useState("Local");
+
+  const [nvdApiKey, setNvdApiKey] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const [syncingCves, setSyncingCves] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    invoke<AppSettings>("get_settings")
+      .then((settings) => {
+        if (active) {
+          setNvdApiKey(settings.nvd_api_key ?? "");
+        }
+      })
+      .catch(() => {
+        // Ignore when running outside Tauri runtime.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSaveNvdApiKey() {
+    const trimmed = nvdApiKey.trim();
+    if (!trimmed) {
+      setKeyStatus({
+        kind: "error",
+        message: "NVD API key cannot be empty.",
+      });
+      return;
+    }
+
+    setSavingKey(true);
+    setKeyStatus(null);
+
+    try {
+      const saved = await invoke<AppSettings>("save_settings", {
+        settings: { nvd_api_key: trimmed },
+      });
+      setNvdApiKey(saved.nvd_api_key);
+      setKeyStatus({
+        kind: "success",
+        message: "NVD API key saved.",
+      });
+    } catch (err) {
+      setKeyStatus({
+        kind: "error",
+        message: String(err),
+      });
+    } finally {
+      setSavingKey(false);
+    }
+  }
+
+  async function handleSyncCveDatabase() {
+    const trimmed = nvdApiKey.trim();
+    if (!trimmed) {
+      setSyncStatus({
+        kind: "error",
+        message: "Enter and save your NVD API key before syncing.",
+      });
+      return;
+    }
+
+    setSyncingCves(true);
+    setSyncStatus(null);
+
+    try {
+      const count = await invoke<number>("sync_nvd_data", {
+        apiKey: trimmed,
+      });
+      setSyncStatus({
+        kind: "success",
+        message: `Synced ${count.toLocaleString()} CVE record${count === 1 ? "" : "s"}.`,
+      });
+    } catch (err) {
+      setSyncStatus({
+        kind: "error",
+        message: String(err),
+      });
+    } finally {
+      setSyncingCves(false);
+    }
+  }
 
   function renderGeneralSettings() {
     return (
@@ -419,6 +520,100 @@ export default function Settings() {
               <ChevronRight size={16} />
             </button>
           </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-group-title">
+            Threat Intelligence (NVD)
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-icon">
+              <KeyRound size={18} />
+            </div>
+
+            <div className="settings-row-content">
+              <strong>NVD API Key</strong>
+
+              <span>
+                Used to authenticate CVE synchronization requests with the NIST NVD 2.0 API.
+              </span>
+            </div>
+
+            <div className="settings-inline-controls">
+              <input
+                type="password"
+                value={nvdApiKey}
+                onChange={(event) => setNvdApiKey(event.target.value)}
+                placeholder="Enter NVD API key"
+                aria-label="NVD API key"
+                className="settings-text-input"
+                disabled={savingKey || syncingCves}
+              />
+
+              <button
+                type="button"
+                className="settings-value-button"
+                onClick={handleSaveNvdApiKey}
+                disabled={savingKey || syncingCves || !nvdApiKey.trim()}
+              >
+                {savingKey ? "Saving..." : "Save"}
+              </button>
+            </div>
+          </div>
+
+          {keyStatus && (
+            <div
+              className={`settings-status-message ${
+                keyStatus.kind === "error"
+                  ? "settings-status-error"
+                  : "settings-status-success"
+              }`}
+            >
+              {keyStatus.message}
+            </div>
+          )}
+
+          <div className="settings-row">
+            <div className="settings-row-icon">
+              <Database size={18} />
+            </div>
+
+            <div className="settings-row-content">
+              <strong>CVE Database</strong>
+
+              <span>
+                {syncingCves
+                  ? "Syncing CVE records from NVD (the initial full sync may take several minutes)..."
+                  : "Download or incrementally update CVEs into the local Heimdall SQLite database."}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              className="settings-sync-button"
+              onClick={handleSyncCveDatabase}
+              disabled={syncingCves || savingKey || !nvdApiKey.trim()}
+            >
+              <RefreshCw
+                size={14}
+                className={syncingCves ? "settings-spin" : ""}
+              />
+              {syncingCves ? "Syncing..." : "Sync CVE Database"}
+            </button>
+          </div>
+
+          {syncStatus && (
+            <div
+              className={`settings-status-message ${
+                syncStatus.kind === "error"
+                  ? "settings-status-error"
+                  : "settings-status-success"
+              }`}
+            >
+              {syncStatus.message}
+            </div>
+          )}
         </div>
 
         <div className="settings-info-box">

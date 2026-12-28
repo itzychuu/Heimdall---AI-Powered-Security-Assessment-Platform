@@ -410,6 +410,93 @@
   color: #d6aa4b;
 }
 
+.settings-value-button:disabled,
+.settings-sync-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-inline-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-text-input {
+  width: 210px;
+  padding: 8px 11px;
+
+  border: 1px solid #353535;
+  border-radius: 7px;
+
+  background: #171717;
+  color: #ddd;
+
+  font-family: inherit;
+  font-size: 11px;
+  outline: none;
+}
+
+.settings-text-input:focus {
+  border-color: rgba(214, 170, 75, 0.5);
+}
+
+.settings-sync-button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+
+  padding: 8px 12px;
+
+  border: 1px solid rgba(214, 170, 75, 0.45);
+  border-radius: 7px;
+
+  background: rgba(214, 170, 75, 0.12);
+  color: #d6aa4b;
+
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  cursor: pointer;
+}
+
+.settings-sync-button:hover:not(:disabled) {
+  background: rgba(214, 170, 75, 0.2);
+}
+
+.settings-status-message {
+  padding: 10px 17px;
+  border-bottom: 1px solid #242424;
+  font-size: 11px;
+}
+
+.settings-status-message:last-child {
+  border-bottom: 0;
+}
+
+.settings-status-success {
+  color: #34d399;
+}
+
+.settings-status-error {
+  color: #ef4444;
+}
+
+.settings-spin {
+  animation: settings-spin 1s linear infinite;
+}
+
+@keyframes settings-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* Information */
 
 .settings-info-box {
