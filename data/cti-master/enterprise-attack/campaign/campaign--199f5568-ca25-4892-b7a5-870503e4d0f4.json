@@ -1,0 +1,47 @@
+{
+    "type": "bundle",
+    "id": "bundle--6e67a12f-67ce-4226-9269-a1b1904405aa",
+    "spec_version": "2.0",
+    "objects": [
+        {
+            "type": "campaign",
+            "id": "campaign--199f5568-ca25-4892-b7a5-870503e4d0f4",
+            "created": "2026-09-02T19:34:22.932Z",
+            "created_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "revoked": false,
+            "external_references": [
+                {
+                    "source_name": "mitre-attack",
+                    "url": "https://attack.mitre.org/campaigns/C0064",
+                    "external_id": "C0064"
+                },
+                {
+                    "source_name": "AI-Mexico-Govt-Compromise",
+                    "description": "Jay Deen. (2026, May). AI-Assisted Compromise of Mexican Water Utility with OT Implications. Retrieved September 2, 2026.",
+                    "url": "https://5943619.hs-sites.com/hubfs/116-Whitepapers/dragos-2026-ai-mexico-water-attack-intel-brief.pdf"
+                }
+            ],
+            "object_marking_refs": [
+                "marking-definition--fa42a846-8d90-4e51-bc29-71d5b4802168"
+            ],
+            "modified": "2026-10-20T14:52:14.093Z",
+            "name": "AI-Assisted Breach of Mexico's Government Infrastructure",
+            "description": "The [AI-Assisted Breach of Mexico's Government Infrastructure](https://attack.mitre.org/campaigns/C0064) is a campaign where human operators used Claude Code AI and OpenAI GPT GPT-4.1 AI to perform reconnaissance, vulnerability exploitation, privilege escalation, discovery, credential harvesting, and exfiltration operations. The attack impacted several Mexican government institutions including the Federal Tax Authority (Servicio de Administracion Tributaria), Mexico State Government (Estado de Mexico), Mexico City Civil Registry (Registro Civil de CDMX), Jalisco State Government, National Electoral Institute (Instituto Nacional Electoral), Michoacan State Government, SADM Monterrey Municipal Water Utility (Agua y Drenaje), Tamaulipas State Government, and the Mexico City Health Department (Salud CDMX). The attack resulted in the theft of large amounts of sensitive government data and civilian records. (Citation: AI-Mexico-Govt-Compromise) ",
+            "aliases": [
+                "AI-Assisted Breach of Mexico's Government Infrastructure"
+            ],
+            "first_seen": "2025-12-01T05:00:00.000Z",
+            "last_seen": "2026-02-01T05:00:00.000Z",
+            "x_mitre_first_seen_citation": "(Citation: AI-Mexico-Govt-Compromise)",
+            "x_mitre_last_seen_citation": "(Citation: AI-Mexico-Govt-Compromise)",
+            "x_mitre_modified_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "x_mitre_deprecated": false,
+            "x_mitre_domains": [
+                "enterprise-attack",
+                "ics-attack"
+            ],
+            "x_mitre_version": "1.0",
+            "x_mitre_attack_spec_version": "3.3.0"
+        }
+    ]
+}

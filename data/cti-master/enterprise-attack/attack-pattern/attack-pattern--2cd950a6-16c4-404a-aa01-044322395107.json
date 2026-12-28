@@ -1,0 +1,58 @@
+{
+    "type": "bundle",
+    "id": "bundle--c0559d2a-bd7c-409f-807f-25da42d514ef",
+    "spec_version": "2.0",
+    "objects": [
+        {
+            "type": "attack-pattern",
+            "id": "attack-pattern--2cd950a6-16c4-404a-aa01-044322395107",
+            "created": "2020-01-23T19:09:48.811Z",
+            "created_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "revoked": false,
+            "external_references": [
+                {
+                    "source_name": "mitre-attack",
+                    "url": "https://attack.mitre.org/techniques/T1218/004",
+                    "external_id": "T1218.004"
+                },
+                {
+                    "source_name": "LOLBAS Installutil",
+                    "description": "LOLBAS. (n.d.). Installutil.exe. Retrieved July 31, 2019.",
+                    "url": "https://lolbas-project.github.io/lolbas/Binaries/Installutil/"
+                },
+                {
+                    "source_name": "MSDN InstallUtil",
+                    "description": "Microsoft. (n.d.). Installutil.exe (Installer Tool). Retrieved July 1, 2016.",
+                    "url": "https://msdn.microsoft.com/en-us/library/50614e95.aspx"
+                }
+            ],
+            "object_marking_refs": [
+                "marking-definition--fa42a846-8d90-4e51-bc29-71d5b4802168"
+            ],
+            "modified": "2026-11-04T00:42:40.884Z",
+            "name": "InstallUtil",
+            "description": "Adversaries may use InstallUtil to proxy execution of code through a trusted Windows utility. InstallUtil is a command-line utility that allows for installation and uninstallation of resources by executing specific installer components specified in .NET binaries.(Citation: MSDN InstallUtil) The InstallUtil binary may also be digitally signed by Microsoft and located in the .NET directories on a Windows system: <code>C:\\Windows\\Microsoft.NET\\Framework\\v<version>\\InstallUtil.exe</code> and <code>C:\\Windows\\Microsoft.NET\\Framework64\\v<version>\\InstallUtil.exe</code>.\n\nInstallUtil may also be used to bypass application control through use of attributes within the binary that execute the class decorated with the attribute <code>[System.ComponentModel.RunInstaller(true)]</code>.(Citation: LOLBAS Installutil)",
+            "kill_chain_phases": [
+                {
+                    "kill_chain_name": "mitre-attack",
+                    "phase_name": "stealth"
+                }
+            ],
+            "x_mitre_attack_spec_version": "3.3.0",
+            "x_mitre_contributors": [
+                "Casey Smith",
+                "Travis Smith, Tripwire"
+            ],
+            "x_mitre_deprecated": false,
+            "x_mitre_domains": [
+                "enterprise-attack"
+            ],
+            "x_mitre_is_subtechnique": true,
+            "x_mitre_modified_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "x_mitre_platforms": [
+                "Windows"
+            ],
+            "x_mitre_version": "3.0"
+        }
+    ]
+}

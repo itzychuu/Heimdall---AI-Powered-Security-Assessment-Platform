@@ -1,0 +1,71 @@
+{
+    "type": "bundle",
+    "id": "bundle--6622f9f6-cfbd-4f8d-980c-4212d04630e7",
+    "spec_version": "2.0",
+    "objects": [
+        {
+            "type": "attack-pattern",
+            "id": "attack-pattern--2e45d340-f00b-4bd6-b5c9-c2ef54b8894c",
+            "created": "2026-09-18T17:35:02.066Z",
+            "created_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "revoked": false,
+            "external_references": [
+                {
+                    "source_name": "mitre-attack",
+                    "url": "https://attack.mitre.org/techniques/T1698",
+                    "external_id": "T1698"
+                },
+                {
+                    "source_name": "Palo Alto Indirect Prompt Injection ITW",
+                    "description": "Beliz Kaleli Shehroze Farooqi Oleksii Starov Nabeel Mohamed. (2026, March 3). Fooling AI Agents: Web-Based Indirect Prompt Injection Observed in the Wild. Retrieved September 18, 2026.",
+                    "url": "https://unit42.paloaltonetworks.com/ai-agent-prompt-injection/"
+                },
+                {
+                    "source_name": "GTIG AI Threats Sep 2026",
+                    "description": "Google Threat Intelligence Group. (2026, September 8). GTIG AI Threat Tracker: From Prompting to Autonomy – The Evolution of Adversarial AI. Retrieved September 18, 2026.",
+                    "url": "https://cloud.google.com/blog/topics/threat-intelligence/from-prompting-to-autonomy-the-evolution-of-adversarial-ai"
+                },
+                {
+                    "source_name": "NIST indirect prompt injection",
+                    "description": "NIST. (n.d.). indirect prompt injection. Retrieved September 18, 2026.",
+                    "url": "https://csrc.nist.gov/glossary/term/indirect_prompt_injection"
+                },
+                {
+                    "source_name": "Snyk Indirect Prompt Injection",
+                    "description": "Stephen Thoemmes. (2026, February 19). How “Clinejection” Turned an AI Bot into a Supply Chain Attack. Retrieved September 18, 2026.",
+                    "url": "https://snyk.io/blog/cline-supply-chain-attack-prompt-injection-github-actions/"
+                }
+            ],
+            "object_marking_refs": [
+                "marking-definition--fa42a846-8d90-4e51-bc29-71d5b4802168"
+            ],
+            "modified": "2026-11-03T15:39:54.216Z",
+            "name": "Indirect Prompt Injection",
+            "description": "Adversaries may deliver malicious prompts to an LLM indirectly by embedding the prompts in content that the adversary expects may be processed by an LLM.(Citation: NIST indirect prompt injection) These prompts can be included in web pages,(Citation: Palo Alto Indirect Prompt Injection ITW) documents, emails, tickets,(Citation: Snyk Indirect Prompt Injection) code, or other sources that an agent, copilot, or other AI system may retrieve and process. When an LLM processes this content, the embedded instructions may cause the system to perform unintended behaviors.(Citation: GTIG AI Threats Sep 2026) \n\nAdversaries may use indirect prompt injection to [Impair Autonomous Defenses](https://attack.mitre.org/techniques/T1685/007), and for unauthorized execution of any capabilities available to the LLM. ",
+            "kill_chain_phases": [
+                {
+                    "kill_chain_name": "mitre-attack",
+                    "phase_name": "execution"
+                }
+            ],
+            "x_mitre_attack_spec_version": "3.3.0",
+            "x_mitre_contributors": [
+                "Girshel Chokhonelidze",
+                "Caio Silva",
+                "Ben Smith, @cmdaltr"
+            ],
+            "x_mitre_deprecated": false,
+            "x_mitre_domains": [
+                "enterprise-attack"
+            ],
+            "x_mitre_is_subtechnique": false,
+            "x_mitre_modified_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "x_mitre_platforms": [
+                "Windows",
+                "SaaS"
+            ],
+            "x_mitre_version": "1.0",
+            "x_mitre_remote_support": false
+        }
+    ]
+}

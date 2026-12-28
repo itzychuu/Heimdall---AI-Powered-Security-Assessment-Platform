@@ -1,0 +1,67 @@
+{
+    "type": "bundle",
+    "id": "bundle--e83329f0-f1d2-4e16-94a6-8055b989bd27",
+    "spec_version": "2.0",
+    "objects": [
+        {
+            "type": "attack-pattern",
+            "id": "attack-pattern--c48a67ee-b657-45c1-91bf-6cdbe27205f8",
+            "created": "2020-01-23T19:42:16.439Z",
+            "created_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "revoked": false,
+            "external_references": [
+                {
+                    "source_name": "mitre-attack",
+                    "url": "https://attack.mitre.org/techniques/T1218/009",
+                    "external_id": "T1218.009"
+                },
+                {
+                    "source_name": "LOLBAS Regasm",
+                    "description": "LOLBAS. (n.d.). Regasm.exe. Retrieved July 31, 2019.",
+                    "url": "https://lolbas-project.github.io/lolbas/Binaries/Regasm/"
+                },
+                {
+                    "source_name": "LOLBAS Regsvcs",
+                    "description": "LOLBAS. (n.d.). Regsvcs.exe. Retrieved July 31, 2019.",
+                    "url": "https://lolbas-project.github.io/lolbas/Binaries/Regsvcs/"
+                },
+                {
+                    "source_name": "MSDN Regasm",
+                    "description": "Microsoft. (n.d.). Regasm.exe (Assembly Registration Tool). Retrieved July 1, 2016.",
+                    "url": "https://msdn.microsoft.com/en-us/library/tzat5yw6.aspx"
+                },
+                {
+                    "source_name": "MSDN Regsvcs",
+                    "description": "Microsoft. (n.d.). Regsvcs.exe (.NET Services Installation Tool). Retrieved July 1, 2016.",
+                    "url": "https://msdn.microsoft.com/en-us/library/04za0hca.aspx"
+                }
+            ],
+            "object_marking_refs": [
+                "marking-definition--fa42a846-8d90-4e51-bc29-71d5b4802168"
+            ],
+            "modified": "2026-11-04T00:44:27.488Z",
+            "name": "Regsvcs/Regasm",
+            "description": "Adversaries may abuse Regsvcs and Regasm to proxy execution of code through a trusted Windows utility. Regsvcs and Regasm are Windows command-line utilities that are used to register .NET [Component Object Model](https://attack.mitre.org/techniques/T1559/001) (COM) assemblies. Both are binaries that may be digitally signed by Microsoft.(Citation: MSDN Regsvcs)(Citation: MSDN Regasm)\n\nBoth utilities may be used to bypass application control through use of attributes within the binary to specify code that should be run before registration or unregistration: <code>[ComRegisterFunction]</code> or <code>[ComUnregisterFunction]</code> respectively. The code with the registration and unregistration attributes will be executed even if the process is run under insufficient privileges and fails to execute.(Citation: LOLBAS Regsvcs)(Citation: LOLBAS Regasm)",
+            "kill_chain_phases": [
+                {
+                    "kill_chain_name": "mitre-attack",
+                    "phase_name": "stealth"
+                }
+            ],
+            "x_mitre_attack_spec_version": "3.3.0",
+            "x_mitre_contributors": [
+                "Casey Smith"
+            ],
+            "x_mitre_deprecated": false,
+            "x_mitre_domains": [
+                "enterprise-attack"
+            ],
+            "x_mitre_is_subtechnique": true,
+            "x_mitre_modified_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "x_mitre_platforms": [
+                "Windows"
+            ],
+            "x_mitre_version": "3.0"
+        }
+    ]
+}

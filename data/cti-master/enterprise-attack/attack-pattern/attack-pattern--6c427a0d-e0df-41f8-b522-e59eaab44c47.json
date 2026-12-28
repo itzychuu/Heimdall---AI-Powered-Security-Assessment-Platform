@@ -1,0 +1,81 @@
+{
+    "type": "bundle",
+    "id": "bundle--0da82008-c12a-4251-8292-b8905f52dbec",
+    "spec_version": "2.0",
+    "objects": [
+        {
+            "type": "attack-pattern",
+            "id": "attack-pattern--6c427a0d-e0df-41f8-b522-e59eaab44c47",
+            "created": "2026-09-17T21:14:11.720Z",
+            "created_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "revoked": false,
+            "external_references": [
+                {
+                    "source_name": "mitre-attack",
+                    "url": "https://attack.mitre.org/techniques/T1697",
+                    "external_id": "T1697"
+                },
+                {
+                    "source_name": "Application Specific Passwords",
+                    "description": " Tomer Yahalom. (2024, August 14). App-Specific Passwords: Origins, Functionality, Security Risks and Mitigation. Retrieved September 17, 2026.",
+                    "url": "https://astrix.security/learn/blog/app-specific-passwords-origins-functionality-security-risks/"
+                },
+                {
+                    "source_name": "Application Specific Passwords Push Sec",
+                    "description": "Dan Green. (2025, June 26). App-Specific Password phishing: another novel way to get around passkeys and MFA. Retrieved September 17, 2026.",
+                    "url": "https://pushsecurity.com/blog/app-specific-password-phishing"
+                },
+                {
+                    "source_name": "UNC6293 ASP Creative Phishing Attack",
+                    "description": "Gabby Roncone, Wesley Shields. (2025, June 18). What’s in an ASP? Creative Phishing Attack on Prominent Academics and Critics of Russia. Retrieved September 17, 2026.",
+                    "url": "https://cloud.google.com/blog/topics/threat-intelligence/creative-phishing-academics-critics-of-russia"
+                },
+                {
+                    "source_name": "TAG APT42",
+                    "description": "Google Threat Analysis Group. (2024, August 14). Iranian backed group steps up phishing campaigns against Israel, U.S.. Retrieved October 9, 2024.",
+                    "url": "https://blog.google/threat-analysis-group/iranian-backed-group-steps-up-phishing-campaigns-against-israel-us/"
+                },
+                {
+                    "source_name": "Application Specific Passwords Phishing",
+                    "description": "John Scott-Railton, Rebekah Brown, Bill Marczak. (2025, June 18). Same Sea, New Phish | Russian Government-Linked Social Engineering Targets App-Specific Passwords. Retrieved September 22, 2026.",
+                    "url": "https://citizenlab.ca/research/russian-government-linked-social-engineering-targets-app-specific-passwords/"
+                },
+                {
+                    "source_name": "Mandiant APT42-untangling",
+                    "description": "Rozmann, O., et al. (2024, May 1). Uncharmed: Untangling Iran's APT42 Operations. Retrieved October 9, 2024.",
+                    "url": "https://cloud.google.com/blog/topics/threat-intelligence/untangling-iran-apt42-operations"
+                }
+            ],
+            "object_marking_refs": [
+                "marking-definition--fa42a846-8d90-4e51-bc29-71d5b4802168"
+            ],
+            "modified": "2026-11-02T15:55:58.573Z",
+            "name": "Steal Application Specific Passwords",
+            "description": "Adversaries may steal Application Specific Passwords (ASPs) to gain access to [Valid Accounts](https://attack.mitre.org/techniques/T1078), bypassing multifactor authentication (MFA) methods. ASPs are passwords typically used to give third-party applications or legacy devices (which do not support MFA methods) account access.(Citation: Application Specific Passwords)(Citation: Application Specific Passwords Push Sec) \n \nAn adversary may socially engineer a user into providing an ASP(Citation: UNC6293 ASP Creative Phishing Attack)(Citation: Application Specific Passwords Phishing) (using methods like [Phishing for Information](https://attack.mitre.org/techniques/T1598)), generate an ASP for an already compromised account,(Citation: Mandiant APT42-untangling)(Citation: TAG APT42) or obtain an ASP stored on a system. Afterward, adversaries may use the ASP to access [Valid Accounts](https://attack.mitre.org/techniques/T1078) and, in some cases, maintain [Persistence](https://attack.mitre.org/tactics/TA0003), bypassing any form of MFA set on the account. ",
+            "kill_chain_phases": [
+                {
+                    "kill_chain_name": "mitre-attack",
+                    "phase_name": "credential-access"
+                }
+            ],
+            "x_mitre_attack_spec_version": "3.3.0",
+            "x_mitre_contributors": [
+                "Rebekah Brown",
+                "John Scott-Railton",
+                "Menachem Goldstein"
+            ],
+            "x_mitre_deprecated": false,
+            "x_mitre_domains": [
+                "enterprise-attack"
+            ],
+            "x_mitre_is_subtechnique": false,
+            "x_mitre_modified_by_ref": "identity--c78cb6e5-0c4b-4611-8297-d1b8b55e40b5",
+            "x_mitre_platforms": [
+                "Office Suite",
+                "Identity Provider",
+                "SaaS"
+            ],
+            "x_mitre_version": "1.0"
+        }
+    ]
+}
