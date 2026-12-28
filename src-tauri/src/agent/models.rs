@@ -104,15 +104,44 @@ impl AssessmentScope {
             return true;
         }
 
-        // Handle URL prefix matching if allowed_target is a URL or domain
-        if self.allowed_target.starts_with("http://") || self.allowed_target.starts_with("https://") {
-            if target.starts_with(&self.allowed_target) {
-                return true;
-            }
+        if let (
+            Some((allowed_scheme, allowed_authority)),
+            Some((target_scheme, target_authority)),
+        ) = (
+            parse_scheme_and_authority(self.allowed_target.trim()),
+            parse_scheme_and_authority(target),
+        ) {
+            return allowed_scheme == target_scheme
+                && allowed_authority.eq_ignore_ascii_case(target_authority);
         }
 
         false
     }
+}
+
+fn parse_scheme_and_authority(url: &str) -> Option<(&'static str, &str)> {
+    let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return None;
+    };
+
+    let authority_end = rest
+        .find(|c| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = match authority.rfind('@') {
+        Some(idx) => &authority[idx + 1..],
+        None => authority,
+    };
+
+    if host_port.is_empty() {
+        return None;
+    }
+
+    Some((scheme, host_port))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,5 +193,32 @@ impl AssessmentState {
             return false;
         }
         self.iteration < self.max_iterations
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_target_allowed_url_authority_checks() {
+        let scope = AssessmentScope::new("https://example.com");
+
+        assert!(scope.is_target_allowed("https://example.com"));
+        assert!(scope.is_target_allowed("https://example.com/some/path"));
+        assert!(scope.is_target_allowed("https://example.com?foo=bar"));
+        assert!(scope.is_target_allowed("https://example.com#section"));
+        assert!(!scope.is_target_allowed("https://example.com.evil.net"));
+        assert!(!scope.is_target_allowed("https://example.com@evil.net"));
+        assert!(!scope.is_target_allowed("http://example.com/some/path"));
+        assert!(!scope.is_target_allowed("https://example.com:8443/some/path"));
+    }
+
+    #[test]
+    fn test_is_target_allowed_exact_non_url_match() {
+        let scope = AssessmentScope::new("127.0.0.1");
+
+        assert!(scope.is_target_allowed("127.0.0.1"));
+        assert!(!scope.is_target_allowed("127.0.0.2"));
     }
 }

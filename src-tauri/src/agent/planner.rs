@@ -321,4 +321,37 @@ mod tests {
         let err = validate_plan_with_scope(&plan, &ctx, &scope).unwrap_err();
         assert!(err.contains("outside authorized assessment scope"));
     }
+
+    #[test]
+    fn test_create_plan_allows_matching_real_target() {
+        use crate::agent::models::{AssessmentRequest, AssessmentTarget, AssessmentTargetType};
+
+        let ctx = mock_context();
+        let request = AssessmentRequest {
+            target: AssessmentTarget {
+                target_type: AssessmentTargetType::Custom,
+                value: "127.0.0.1".to_string(),
+            },
+            objective: "Scan open ports".to_string(),
+        };
+        let agent_response = r#"{
+            "objective": "Scan open ports",
+            "actions": [
+                {
+                    "action_id": "a1",
+                    "tool_id": "nmap",
+                    "reason": "Port scan against authorized target",
+                    "target": "127.0.0.1",
+                    "inputs": [
+                        { "name": "ports", "value": "80,443" }
+                    ]
+                }
+            ]
+        }"#;
+
+        let plan = create_plan(&request, agent_response, &ctx)
+            .expect("Plan targeting the real request target should pass scope check");
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].target.as_deref(), Some("127.0.0.1"));
+    }
 }

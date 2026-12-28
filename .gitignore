@@ -112,3 +112,4 @@ htmlcov/
 *.dmg
 *.deb
 *.AppImage
+data/

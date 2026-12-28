@@ -28,6 +28,7 @@ use crate::tools::action::ToolAction;
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentReasonRequest {
     pub prompt: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +97,14 @@ pub async fn agent_reason(
         );
     }
 
+    let target = request.target.trim();
+
+    if target.is_empty() {
+        return Err(
+            "Assessment target cannot be empty.".to_string()
+        );
+    }
+
     let runtime = AgentRuntime::new(
         "http://127.0.0.1:11434",
         "qwen3:4b-instruct",
@@ -114,7 +123,7 @@ pub async fn agent_reason(
     let assessment_request = AssessmentRequest {
         target: AssessmentTarget {
             target_type: AssessmentTargetType::Custom,
-            value: "user-supplied-target".to_string(),
+            value: target.to_string(),
         },
         objective: prompt.to_string(),
     };
@@ -199,10 +208,11 @@ pub async fn agent_execute(
     let target_type =
         infer_scan_type(&rebuilt_action.tool_id);
 
-    let scan_options = arguments
-        .into_iter()
-        .filter(|argument| argument != &target)
-        .collect::<Vec<_>>();
+    let scan_options = strip_trailing_target(
+        &rebuilt_action.tool_id,
+        arguments,
+        &target,
+    );
 
     let config = ScanConfig {
         name: request.name,
@@ -228,6 +238,33 @@ pub async fn agent_execute(
     store::save_scan(&app, &result)?;
 
     Ok(result)
+}
+
+fn strip_trailing_target(
+    tool_id: &str,
+    mut arguments: Vec<String>,
+    target: &str,
+) -> Vec<String> {
+    use crate::tools::registry::{self, TargetStrategy};
+
+    match registry::get_tool(tool_id).map(|tool| &tool.target_strategy) {
+        Some(TargetStrategy::Flag(flag)) => {
+            if arguments.len() >= 2
+                && arguments[arguments.len() - 2] == *flag
+                && arguments[arguments.len() - 1] == target
+            {
+                arguments.truncate(arguments.len() - 2);
+            }
+        }
+        Some(TargetStrategy::Append) => {
+            if arguments.last().map(String::as_str) == Some(target) {
+                arguments.pop();
+            }
+        }
+        None => {}
+    }
+
+    arguments
 }
 
 fn infer_scan_type(
@@ -320,4 +357,89 @@ User assessment request:
         tool_context,
         user_prompt
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_trailing_target_flag_strategy() {
+        let context = AgentContext { tools: Vec::new() };
+        let action = AgentAction {
+            action_id: "a1".to_string(),
+            tool_id: "ffuf".to_string(),
+            reason: "Fuzz endpoints".to_string(),
+            target: Some("https://example.com/FUZZ".to_string()),
+            inputs: vec![AgentActionInput {
+                name: "wordlist".to_string(),
+                value: "/tmp/words.txt".to_string(),
+            }],
+        };
+
+        let rebuilt = action_builder::build_action_with_context(&action, Some(&context))
+            .expect("Should build ffuf action");
+        let raw_args = action_builder::build_arguments_with_context(&rebuilt, Some(&context))
+            .expect("Should build ffuf arguments");
+        assert_eq!(
+            raw_args,
+            vec!["-w", "/tmp/words.txt", "-u", "https://example.com/FUZZ"]
+        );
+
+        let target = rebuilt.target.clone().unwrap();
+        let scan_options = strip_trailing_target(&rebuilt.tool_id, raw_args, &target);
+        assert_eq!(scan_options, vec!["-w", "/tmp/words.txt"]);
+        assert!(!scan_options.contains(&"-u".to_string()));
+        assert!(!scan_options.contains(&target));
+    }
+
+    #[test]
+    fn test_strip_trailing_target_append_strategy() {
+        let context = AgentContext { tools: Vec::new() };
+        let action = AgentAction {
+            action_id: "a2".to_string(),
+            tool_id: "nmap".to_string(),
+            reason: "Port scan".to_string(),
+            target: Some("127.0.0.1".to_string()),
+            inputs: vec![AgentActionInput {
+                name: "ports".to_string(),
+                value: "80,443".to_string(),
+            }],
+        };
+
+        let rebuilt = action_builder::build_action_with_context(&action, Some(&context))
+            .expect("Should build nmap action");
+        let raw_args = action_builder::build_arguments_with_context(&rebuilt, Some(&context))
+            .expect("Should build nmap arguments");
+        assert_eq!(raw_args, vec!["-p", "80,443", "127.0.0.1"]);
+
+        let target = rebuilt.target.clone().unwrap();
+        let scan_options = strip_trailing_target(&rebuilt.tool_id, raw_args, &target);
+        assert_eq!(scan_options, vec!["-p", "80,443"]);
+        assert!(!scan_options.contains(&target));
+    }
+
+    #[test]
+    fn test_strip_trailing_target_leaves_mismatched_tail_intact() {
+        let flag_args = vec![
+            "-w".to_string(),
+            "/tmp/words.txt".to_string(),
+            "-x".to_string(),
+            "https://example.com/FUZZ".to_string(),
+        ];
+        assert_eq!(
+            strip_trailing_target("ffuf", flag_args.clone(), "https://example.com/FUZZ"),
+            flag_args
+        );
+
+        let append_args = vec![
+            "-p".to_string(),
+            "80".to_string(),
+            "10.0.0.1".to_string(),
+        ];
+        assert_eq!(
+            strip_trailing_target("nmap", append_args.clone(), "127.0.0.1"),
+            append_args
+        );
+    }
 }

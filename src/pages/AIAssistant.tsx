@@ -3,6 +3,7 @@ import {
   Bot,
   BrainCircuit,
   ChevronRight,
+  Crosshair,
   Play,
   Send,
   ShieldCheck,
@@ -83,6 +84,7 @@ const suggestions = [
 ];
 
 export default function AIAssistant() {
+  const [target, setTarget] = useState("");
   const [message, setMessage] = useState("");
   const [response, setResponse] = useState("");
   const [plan, setPlan] = useState<AssessmentPlan | null>(null);
@@ -105,8 +107,9 @@ export default function AIAssistant() {
     event.preventDefault();
 
     const prompt = message.trim();
+    const trimmedTarget = target.trim();
 
-    if (!prompt || loading || executing) {
+    if (!prompt || !trimmedTarget || loading || executing) {
       return;
     }
 
@@ -125,6 +128,7 @@ export default function AIAssistant() {
         {
           request: {
             prompt,
+            target: trimmedTarget,
           },
         },
       );
@@ -567,41 +571,66 @@ export default function AIAssistant() {
 
         {/* Input */}
         <form
-          className="ai-input-container"
+          className="ai-form"
           onSubmit={handleSubmit}
         >
-          <div className="ai-input-icon">
-            <Bot size={19} />
+          <div className="ai-input-container ai-target-container">
+            <div className="ai-input-icon">
+              <Crosshair size={18} />
+            </div>
+
+            <input
+              type="text"
+              value={target}
+              onChange={(event) =>
+                setTarget(
+                  event.target.value,
+                )
+              }
+              placeholder="Target (e.g. 127.0.0.1 or https://example.com)"
+              aria-label="Assessment target"
+              disabled={
+                loading ||
+                executing
+              }
+            />
           </div>
 
-          <input
-            type="text"
-            value={message}
-            onChange={(event) =>
-              setMessage(
-                event.target.value,
-              )
-            }
-            placeholder="Ask Heimdall anything..."
-            aria-label="Ask Heimdall anything"
-            disabled={
-              loading ||
-              executing
-            }
-          />
+          <div className="ai-input-container">
+            <div className="ai-input-icon">
+              <Bot size={19} />
+            </div>
 
-          <button
-            type="submit"
-            className="ai-send-button"
-            aria-label="Send message"
-            disabled={
-              !message.trim() ||
-              loading ||
-              executing
-            }
-          >
-            <Send size={17} />
-          </button>
+            <input
+              type="text"
+              value={message}
+              onChange={(event) =>
+                setMessage(
+                  event.target.value,
+                )
+              }
+              placeholder="Ask Heimdall anything..."
+              aria-label="Ask Heimdall anything"
+              disabled={
+                loading ||
+                executing
+              }
+            />
+
+            <button
+              type="submit"
+              className="ai-send-button"
+              aria-label="Send message"
+              disabled={
+                !target.trim() ||
+                !message.trim() ||
+                loading ||
+                executing
+              }
+            >
+              <Send size={17} />
+            </button>
+          </div>
         </form>
 
         {/* Disclaimer */}

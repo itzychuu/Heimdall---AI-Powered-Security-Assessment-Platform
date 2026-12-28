@@ -220,6 +220,10 @@
     box-shadow 0.18s ease;
 }
 
+.ai-target-container {
+  padding: 10px 14px;
+}
+
 .ai-input-container:focus-within {
   border-color: rgba(214, 170, 75, 0.55);
   box-shadow: 0 0 0 3px rgba(214, 170, 75, 0.06);
