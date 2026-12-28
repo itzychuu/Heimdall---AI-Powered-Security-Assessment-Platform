@@ -5,6 +5,7 @@ use super::action::{ToolAction, ToolActionInput};
 use super::profiles;
 use super::registry;
 
+#[allow(dead_code)]
 pub fn build_action(action: &AgentAction) -> Result<ToolAction, String> {
     build_action_with_context(action, None)
 }
@@ -104,6 +105,7 @@ pub fn build_action_with_context(
     })
 }
 
+#[allow(dead_code)]
 pub fn build_arguments(action: &ToolAction) -> Result<Vec<String>, String> {
     build_arguments_with_context(action, None)
 }

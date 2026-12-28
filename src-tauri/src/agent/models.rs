@@ -185,6 +185,7 @@ impl AssessmentState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn can_continue(&self) -> bool {
         if matches!(
             self.status,

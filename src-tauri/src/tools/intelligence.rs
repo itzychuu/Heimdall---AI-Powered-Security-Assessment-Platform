@@ -43,15 +43,18 @@ impl ToolIntelligence {
         }
     }
 
+    #[allow(dead_code)]
     pub fn with_interpretation(mut self, interpretation: AiToolInterpretation) -> Self {
         self.ai_interpretation = Some(interpretation);
         self
     }
 
+    #[allow(dead_code)]
     pub fn has_discovery_data(&self) -> bool {
         self.version.is_some() || self.help.is_some() || !self.parsed_options.is_empty()
     }
 
+    #[allow(dead_code)]
     pub fn discovery_summary(&self) -> String {
         let mut summary = String::new();
 
@@ -91,6 +94,7 @@ pub fn build(
     ToolIntelligence::from_knowledge(&knowledge)
 }
 
+#[allow(dead_code)]
 pub fn get_known_profile(tool_id: &str) -> Option<&'static ToolProfile> {
     profiles::get_profile(tool_id)
 }

@@ -4,8 +4,11 @@ use serde::Serialize;
 pub enum InputType {
     Target,
     Url,
+    #[allow(dead_code)]
     Ip,
+    #[allow(dead_code)]
     Domain,
+    #[allow(dead_code)]
     Port,
     Ports,
     File,
@@ -20,6 +23,7 @@ pub enum InputType {
 #[derive(Debug, Clone, Serialize)]
 pub enum ArgumentStyle {
     Flag(&'static str),
+    #[allow(dead_code)]
     Value(&'static str),
     FlagValue(&'static str),
 }

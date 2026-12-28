@@ -5,6 +5,85 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+use super::nvd_sync;
+
+const SYNC_SOURCE_KEV: &str = "kev";
+const SYNC_SOURCE_MITRE_CTI: &str = "mitre_cti";
+
+fn table_row_count(conn: &Connection, table: &str) -> Result<i64, String> {
+    let sql = match table {
+        "kev" => "SELECT COUNT(*) FROM kev",
+        "attack_techniques" => "SELECT COUNT(*) FROM attack_techniques",
+        _ => return Err(format!("Unsupported table '{}' for row count.", table)),
+    };
+
+    conn.query_row(sql, [], |row| row.get(0))
+        .map_err(|error| format!("Failed to count rows in '{}': {}", table, error))
+}
+
+pub fn seed_static_feeds(conn: &Connection, data_dir: &Path) -> (Option<usize>, Option<(usize, usize)>) {
+    let now = nvd_sync::format_unix_utc(nvd_sync::current_unix_secs());
+
+    let kev_loaded = match (
+        nvd_sync::get_last_synced(conn, SYNC_SOURCE_KEV),
+        table_row_count(conn, "kev"),
+    ) {
+        (Ok(None), Ok(0)) => {
+            let kev_path = data_dir.join("kev.json");
+            match load_kev(conn, &kev_path) {
+                Ok(written) => {
+                    if let Err(err) = nvd_sync::set_last_synced(conn, SYNC_SOURCE_KEV, &now) {
+                        eprintln!("seed_static_feeds: failed to record kev sync_state: {}", err);
+                    }
+                    eprintln!("seed_static_feeds: loaded {} KEV record(s)", written);
+                    Some(written)
+                }
+                Err(err) => {
+                    eprintln!("seed_static_feeds: failed to load KEV feed: {}", err);
+                    None
+                }
+            }
+        }
+        (Ok(Some(_)), _) | (_, Ok(_)) => None,
+        (Err(err), _) | (_, Err(err)) => {
+            eprintln!("seed_static_feeds: failed checking KEV state: {}", err);
+            None
+        }
+    };
+
+    let mitre_loaded = match (
+        nvd_sync::get_last_synced(conn, SYNC_SOURCE_MITRE_CTI),
+        table_row_count(conn, "attack_techniques"),
+    ) {
+        (Ok(None), Ok(0)) => {
+            let cti_dir = data_dir.join("cti-master");
+            match load_mitre_cti(conn, &cti_dir) {
+                Ok((techniques, capec)) => {
+                    if let Err(err) = nvd_sync::set_last_synced(conn, SYNC_SOURCE_MITRE_CTI, &now) {
+                        eprintln!("seed_static_feeds: failed to record mitre_cti sync_state: {}", err);
+                    }
+                    eprintln!(
+                        "seed_static_feeds: loaded {} ATT&CK technique(s) and {} CAPEC entr(ies)",
+                        techniques, capec
+                    );
+                    Some((techniques, capec))
+                }
+                Err(err) => {
+                    eprintln!("seed_static_feeds: failed to load MITRE CTI feed: {}", err);
+                    None
+                }
+            }
+        }
+        (Ok(Some(_)), _) | (_, Ok(_)) => None,
+        (Err(err), _) | (_, Err(err)) => {
+            eprintln!("seed_static_feeds: failed checking MITRE CTI state: {}", err);
+            None
+        }
+    };
+
+    (kev_loaded, mitre_loaded)
+}
+
 pub fn load_kev(conn: &Connection, path: &Path) -> Result<usize, String> {
     let contents = fs::read_to_string(path).map_err(|error| {
         format!(
@@ -644,5 +723,57 @@ mod tests {
         );
         assert!(techniques > 0, "expected ATT&CK techniques to be loaded");
         assert!(capec > 0, "expected CAPEC entries to be loaded");
+    }
+
+    #[test]
+    fn test_seed_static_feeds_real_data_runs_once() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        if !data_dir.join("kev.json").is_file() || !data_dir.join("cti-master").is_dir() {
+            return;
+        }
+
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        init_schema(&conn).expect("init schema");
+
+        let (kev_first, mitre_first) = seed_static_feeds(&conn, &data_dir);
+        let kev_written = kev_first.expect("first run should load kev.json");
+        let (tech_written, capec_written) = mitre_first.expect("first run should load cti-master");
+        assert!(kev_written > 0);
+        assert!(tech_written > 0);
+        assert!(capec_written > 0);
+
+        let kev_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM kev", [], |r| r.get(0))
+            .unwrap();
+        let tech_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM attack_techniques", [], |r| r.get(0))
+            .unwrap();
+        let capec_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM capec_entries", [], |r| r.get(0))
+            .unwrap();
+        eprintln!(
+            "REAL SEED counts: kev={}, attack_techniques={}, capec_entries={}",
+            kev_count, tech_count, capec_count
+        );
+
+        assert!(nvd_sync::get_last_synced(&conn, SYNC_SOURCE_KEV).unwrap().is_some());
+        assert!(nvd_sync::get_last_synced(&conn, SYNC_SOURCE_MITRE_CTI).unwrap().is_some());
+
+        let (kev_second, mitre_second) = seed_static_feeds(&conn, &data_dir);
+        assert_eq!(kev_second, None, "second run must skip KEV reload");
+        assert_eq!(mitre_second, None, "second run must skip MITRE CTI reload");
+
+        let kev_count_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM kev", [], |r| r.get(0))
+            .unwrap();
+        let tech_count_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM attack_techniques", [], |r| r.get(0))
+            .unwrap();
+        let capec_count_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM capec_entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kev_count_after, kev_count);
+        assert_eq!(tech_count_after, tech_count);
+        assert_eq!(capec_count_after, capec_count);
     }
 }

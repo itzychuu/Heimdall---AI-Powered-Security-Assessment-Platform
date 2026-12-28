@@ -67,6 +67,7 @@ pub fn extract_json(response: &str) -> Result<&str, String> {
     }
 }
 
+#[allow(dead_code)]
 pub fn validate_plan(
     plan: &AssessmentPlan,
     context: &AgentContext,

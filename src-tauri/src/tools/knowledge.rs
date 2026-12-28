@@ -8,6 +8,7 @@ pub enum KnowledgeSource {
     BuiltInProfile,
     ExecutableDiscovery,
     ParsedHelp,
+    #[allow(dead_code)]
     AiInterpretation,
 }
 

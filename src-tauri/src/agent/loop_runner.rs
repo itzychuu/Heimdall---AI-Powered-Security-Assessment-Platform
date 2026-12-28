@@ -43,6 +43,7 @@ impl AssessmentLoop {
         }
     }
 
+    #[allow(dead_code)]
     pub fn with_context(options: AssessmentLoopOptions, context: AgentContext) -> Self {
         let runtime = AgentRuntime::new(&options.ollama_url, &options.model);
         Self {

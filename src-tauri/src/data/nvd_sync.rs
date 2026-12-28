@@ -8,6 +8,13 @@ use serde_json::Value;
 const NVD_ENDPOINT: &str = "https://services.nvd.nist.gov/rest/json/cves/2.0";
 const RESULTS_PER_PAGE: usize = 2000;
 const RATE_LIMIT_DELAY: Duration = Duration::from_millis(600);
+const MAX_FETCH_ATTEMPTS: usize = 4;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const USER_AGENT: &str = "Heimdall-Security-Assessment-Platform/0.1";
+const SYNC_SOURCE_NVD: &str = "nvd";
+const SYNC_SOURCE_RESUME_INDEX: &str = "nvd_full_resume_index";
+const SYNC_SOURCE_FULL_STARTED: &str = "nvd_full_started_at";
 // Stay strictly inside NVD's 120-day maximum lastModStartDate..lastModEndDate range.
 const MAX_INCREMENTAL_WINDOW_SECS: i64 = 119 * 86_400;
 
@@ -211,7 +218,7 @@ fn upsert_cves(conn: &Connection, cves: &[ParsedCve]) -> Result<usize, String> {
     Ok(written)
 }
 
-fn get_last_synced(conn: &Connection, source: &str) -> Result<Option<String>, String> {
+pub(crate) fn get_last_synced(conn: &Connection, source: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT last_synced FROM sync_state WHERE source = ?1",
         [source],
@@ -221,7 +228,7 @@ fn get_last_synced(conn: &Connection, source: &str) -> Result<Option<String>, St
     .map_err(|error| format!("Failed to read sync_state for '{}': {}", source, error))
 }
 
-fn set_last_synced(conn: &Connection, source: &str, timestamp: &str) -> Result<(), String> {
+pub(crate) fn set_last_synced(conn: &Connection, source: &str, timestamp: &str) -> Result<(), String> {
     conn.execute(
         "INSERT INTO sync_state (source, last_synced)
          VALUES (?1, ?2)
@@ -232,11 +239,97 @@ fn set_last_synced(conn: &Connection, source: &str, timestamp: &str) -> Result<(
     Ok(())
 }
 
-async fn sleep_rate_limit() {
-    let _ = tauri::async_runtime::spawn_blocking(|| {
-        std::thread::sleep(RATE_LIMIT_DELAY);
+fn delete_sync_state(conn: &Connection, source: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM sync_state WHERE source = ?1", [source])
+        .map_err(|error| format!("Failed to clear sync_state for '{}': {}", source, error))?;
+    Ok(())
+}
+
+async fn sleep_duration(duration: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(duration);
     })
     .await;
+}
+
+async fn sleep_rate_limit() {
+    sleep_duration(RATE_LIMIT_DELAY).await;
+}
+
+fn build_http_client() -> Result<Client, String> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| format!("Failed to initialize HTTP client: {}", error))
+}
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        429 | 500 | 502 | 503 | 504
+    )
+}
+
+fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut current = error.source();
+    while let Some(source) = current {
+        parts.push(source.to_string());
+        current = source.source();
+    }
+    parts.join(" -> ")
+}
+
+async fn fetch_nvd_page_once(
+    client: &Client,
+    api_key: &str,
+    query: &[(String, String)],
+) -> Result<Value, (String, bool)> {
+    let mut request = client.get(NVD_ENDPOINT).query(query);
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        request = request.header("apiKey", trimmed_key);
+    }
+
+    let response = request.send().await.map_err(|error| {
+        (
+            format!("NVD API request failed: {}", format_error_chain(&error)),
+            true,
+        )
+    })?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let retryable = is_retryable_status(status);
+        let body = response.text().await.unwrap_or_default();
+        return Err((
+            format!(
+                "NVD API returned HTTP {}: {}",
+                status,
+                body.chars().take(300).collect::<String>()
+            ),
+            retryable,
+        ));
+    }
+
+    let body = response.text().await.map_err(|error| {
+        (
+            format!(
+                "Failed to read NVD API response body: {}",
+                format_error_chain(&error)
+            ),
+            true,
+        )
+    })?;
+
+    serde_json::from_str::<Value>(&body).map_err(|error| {
+        (
+            format!("Failed to parse NVD API JSON response: {}", error),
+            true,
+        )
+    })
 }
 
 async fn fetch_nvd_page(
@@ -244,31 +337,33 @@ async fn fetch_nvd_page(
     api_key: &str,
     query: &[(String, String)],
 ) -> Result<Value, String> {
-    let mut request = client.get(NVD_ENDPOINT).query(query);
-    let trimmed_key = api_key.trim();
-    if !trimmed_key.is_empty() {
-        request = request.header("apiKey", trimmed_key);
+    let mut last_error = String::new();
+
+    for attempt in 1..=MAX_FETCH_ATTEMPTS {
+        match fetch_nvd_page_once(client, api_key, query).await {
+            Ok(value) => return Ok(value),
+            Err((message, retryable)) => {
+                last_error = message;
+                if !retryable || attempt == MAX_FETCH_ATTEMPTS {
+                    return Err(format!(
+                        "{} (attempt {}/{})",
+                        last_error, attempt, MAX_FETCH_ATTEMPTS
+                    ));
+                }
+                let backoff = Duration::from_secs(1u64 << (attempt - 1));
+                eprintln!(
+                    "nvd_sync: transient error (attempt {}/{}), retrying in {}s: {}",
+                    attempt,
+                    MAX_FETCH_ATTEMPTS,
+                    backoff.as_secs(),
+                    last_error
+                );
+                sleep_duration(backoff).await;
+            }
+        }
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("NVD API request failed: {}", error))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "NVD API returned HTTP {}: {}",
-            status,
-            body.chars().take(300).collect::<String>()
-        ));
-    }
-
-    response
-        .json::<Value>()
-        .await
-        .map_err(|error| format!("Failed to decode NVD API JSON response: {}", error))
+    Err(last_error)
 }
 
 async fn sync_query_pages(
@@ -276,12 +371,14 @@ async fn sync_query_pages(
     api_key: &str,
     conn: &Connection,
     extra_params: &[(String, String)],
+    initial_start_index: usize,
+    checkpoint_full_sync: bool,
 ) -> Result<usize, String> {
-    let mut start_index = 0usize;
+    let mut start_index = initial_start_index;
     let mut total_written = 0usize;
 
     loop {
-        if start_index > 0 {
+        if start_index > initial_start_index {
             sleep_rate_limit().await;
         }
 
@@ -304,6 +401,10 @@ async fn sync_query_pages(
         total_written += upsert_cves(conn, &page.cves)?;
         start_index += fetched_count;
 
+        if checkpoint_full_sync {
+            set_last_synced(conn, SYNC_SOURCE_RESUME_INDEX, &start_index.to_string())?;
+        }
+
         if fetched_count == 0 || start_index >= page.total_results {
             break;
         }
@@ -313,15 +414,30 @@ async fn sync_query_pages(
 }
 
 pub async fn full_sync(api_key: &str, conn: &Connection) -> Result<usize, String> {
-    let sync_started_at = format_unix_utc(current_unix_secs());
-    let client = Client::new();
-    let total = sync_query_pages(&client, api_key, conn, &[]).await?;
-    set_last_synced(conn, "nvd", &sync_started_at)?;
+    let resume_index = get_last_synced(conn, SYNC_SOURCE_RESUME_INDEX)?
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let sync_started_at = if resume_index > 0 {
+        get_last_synced(conn, SYNC_SOURCE_FULL_STARTED)?
+            .unwrap_or_else(|| format_unix_utc(current_unix_secs()))
+    } else {
+        let now = format_unix_utc(current_unix_secs());
+        set_last_synced(conn, SYNC_SOURCE_FULL_STARTED, &now)?;
+        now
+    };
+
+    let client = build_http_client()?;
+    let total = sync_query_pages(&client, api_key, conn, &[], resume_index, true).await?;
+
+    set_last_synced(conn, SYNC_SOURCE_NVD, &sync_started_at)?;
+    delete_sync_state(conn, SYNC_SOURCE_RESUME_INDEX)?;
+    delete_sync_state(conn, SYNC_SOURCE_FULL_STARTED)?;
     Ok(total)
 }
 
 pub async fn incremental_sync(api_key: &str, conn: &Connection) -> Result<usize, String> {
-    let Some(last_synced) = get_last_synced(conn, "nvd")? else {
+    let Some(last_synced) = get_last_synced(conn, SYNC_SOURCE_NVD)? else {
         return full_sync(api_key, conn).await;
     };
 
@@ -339,7 +455,7 @@ pub async fn incremental_sync(api_key: &str, conn: &Connection) -> Result<usize,
     }
 
     let windows = build_time_windows(start_secs, now_secs, MAX_INCREMENTAL_WINDOW_SECS);
-    let client = Client::new();
+    let client = build_http_client()?;
     let mut total_written = 0usize;
 
     for (idx, (window_start, window_end)) in windows.into_iter().enumerate() {
@@ -350,10 +466,10 @@ pub async fn incremental_sync(api_key: &str, conn: &Connection) -> Result<usize,
             ("lastModStartDate".to_string(), format_unix_utc(window_start)),
             ("lastModEndDate".to_string(), format_unix_utc(window_end)),
         ];
-        total_written += sync_query_pages(&client, api_key, conn, &params).await?;
+        total_written += sync_query_pages(&client, api_key, conn, &params, 0, false).await?;
     }
 
-    set_last_synced(conn, "nvd", &format_unix_utc(now_secs))?;
+    set_last_synced(conn, SYNC_SOURCE_NVD, &format_unix_utc(now_secs))?;
     Ok(total_written)
 }
 
@@ -368,7 +484,7 @@ fn build_time_windows(start_secs: i64, end_secs: i64, max_window_secs: i64) -> V
     windows
 }
 
-fn current_unix_secs() -> i64 {
+pub(crate) fn current_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -376,7 +492,7 @@ fn current_unix_secs() -> i64 {
 }
 
 // Howard Hinnant's civil-from-days algorithm (UTC, zero external dependencies).
-fn format_unix_utc(unix_secs: i64) -> String {
+pub(crate) fn format_unix_utc(unix_secs: i64) -> String {
     let days = unix_secs.div_euclid(86_400);
     let secs_of_day = unix_secs.rem_euclid(86_400);
 
@@ -564,5 +680,34 @@ mod tests {
         for (start, stop) in windows {
             assert!(stop - start <= MAX_INCREMENTAL_WINDOW_SECS);
         }
+    }
+
+    #[test]
+    fn test_retryable_status_classification() {
+        assert!(is_retryable_status(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert!(is_retryable_status(reqwest::StatusCode::BAD_GATEWAY));
+        assert!(is_retryable_status(reqwest::StatusCode::SERVICE_UNAVAILABLE));
+        assert!(is_retryable_status(reqwest::StatusCode::GATEWAY_TIMEOUT));
+        assert!(is_retryable_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR));
+
+        assert!(!is_retryable_status(reqwest::StatusCode::BAD_REQUEST));
+        assert!(!is_retryable_status(reqwest::StatusCode::UNAUTHORIZED));
+        assert!(!is_retryable_status(reqwest::StatusCode::FORBIDDEN));
+        assert!(!is_retryable_status(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    #[test]
+    fn test_sync_state_checkpoint_lifecycle() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        init_schema(&conn).expect("init schema");
+
+        assert_eq!(get_last_synced(&conn, SYNC_SOURCE_RESUME_INDEX).unwrap(), None);
+        set_last_synced(&conn, SYNC_SOURCE_RESUME_INDEX, "270000").unwrap();
+        assert_eq!(
+            get_last_synced(&conn, SYNC_SOURCE_RESUME_INDEX).unwrap(),
+            Some("270000".to_string())
+        );
+        delete_sync_state(&conn, SYNC_SOURCE_RESUME_INDEX).unwrap();
+        assert_eq!(get_last_synced(&conn, SYNC_SOURCE_RESUME_INDEX).unwrap(), None);
     }
 }

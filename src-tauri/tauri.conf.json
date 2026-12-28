@@ -30,6 +30,14 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "../data/kev.json": "data/kev.json",
+      "../data/cti-master/enterprise-attack/enterprise-attack.json": "data/cti-master/enterprise-attack/enterprise-attack.json",
+      "../data/cti-master/ics-attack/ics-attack.json": "data/cti-master/ics-attack/ics-attack.json",
+      "../data/cti-master/mobile-attack/mobile-attack.json": "data/cti-master/mobile-attack/mobile-attack.json",
+      "../data/cti-master/pre-attack/pre-attack.json": "data/cti-master/pre-attack/pre-attack.json",
+      "../data/cti-master/capec/2.1/stix-capec.json": "data/cti-master/capec/2.1/stix-capec.json"
+    }
   }
 }
