@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 
 import type {
@@ -7,6 +7,9 @@ import type {
   ScanStatus,
   ScanType,
 } from "../types/scan";
+import type { FindingRecord } from "../data/workspace";
+
+const PAGE_SIZE = 10;
 
 interface BackendScanResult {
   scan_id: string;
@@ -165,6 +168,8 @@ function StatusIndicator({
 }
 
 export default function Scans() {
+  const navigate = useNavigate();
+
   const [scans, setScans] = useState<Scan[]>(
     [],
   );
@@ -181,6 +186,8 @@ export default function Scans() {
       "All types" | ScanType
     >("All types");
 
+  const [page, setPage] = useState(1);
+
   const [isLoading, setIsLoading] =
     useState(true);
 
@@ -192,14 +199,31 @@ export default function Scans() {
       setIsLoading(true);
       setError("");
 
-      const results =
-        await invoke<BackendScanResult[]>(
-          "list_scans",
-        );
+      const [results, findings] =
+        await Promise.all([
+          invoke<BackendScanResult[]>(
+            "list_scans",
+          ),
+          invoke<FindingRecord[]>(
+            "list_findings",
+          ).catch(() => [] as FindingRecord[]),
+        ]);
 
       const normalizedScans =
         results
-          .map(backendScanToScan)
+          .map((scan) => {
+            const linked = findings.filter(
+              (f) => f.scan_id === scan.scan_id,
+            );
+            const critical = linked.filter(
+              (f) => f.severity === "Critical",
+            ).length;
+            return {
+              ...backendScanToScan(scan),
+              findings: linked.length,
+              critical,
+            };
+          })
           .reverse();
 
       setScans(normalizedScans);
@@ -261,6 +285,13 @@ export default function Scans() {
     typeFilter,
   ]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredScans.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageScans = filteredScans.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE,
+  );
+
   return (
     <div className="page scans-page">
       <div className="page-header">
@@ -292,11 +323,12 @@ export default function Scans() {
             <input
               type="text"
               value={search}
-              onChange={(event) =>
+              onChange={(event) => {
                 setSearch(
                   event.target.value,
-                )
-              }
+                );
+                setPage(1);
+              }}
               placeholder="Search scans..."
               aria-label="Search scans"
             />
@@ -305,13 +337,14 @@ export default function Scans() {
           <div className="scan-filters">
             <select
               value={statusFilter}
-              onChange={(event) =>
+              onChange={(event) => {
                 setStatusFilter(
                   event.target.value as
                     | "All statuses"
                     | ScanStatus,
-                )
-              }
+                );
+                setPage(1);
+              }}
               aria-label="Filter by scan status"
             >
               {scanStatuses.map(
@@ -328,13 +361,14 @@ export default function Scans() {
 
             <select
               value={typeFilter}
-              onChange={(event) =>
+              onChange={(event) => {
                 setTypeFilter(
                   event.target.value as
                     | "All types"
                     | ScanType,
-                )
-              }
+                );
+                setPage(1);
+              }}
               aria-label="Filter by scan type"
             >
               {scanTypes.map((type) => (
@@ -395,8 +429,11 @@ export default function Scans() {
                 </tr>
               ) : (
                 <>
-                  {filteredScans.map((scan) => (
-                    <tr key={scan.id}>
+                  {pageScans.map((scan) => (
+                    <tr
+                      key={scan.id}
+                      onDoubleClick={() => navigate(`/scans/${scan.id}`)}
+                    >
                       <td>
                         <div className="scan-name-cell">
                           <ScanIcon
@@ -524,21 +561,26 @@ export default function Scans() {
 
           <div className="pagination">
             <button
-              disabled
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
               aria-label="Previous page"
             >
               ←
             </button>
 
             <button
+              type="button"
               className="active"
               aria-current="page"
             >
-              1
+              {safePage}
             </button>
 
             <button
-              disabled
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               aria-label="Next page"
             >
               →

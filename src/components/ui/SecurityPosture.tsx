@@ -10,45 +10,25 @@ import {
 } from "recharts";
 
 import Card from "./Card";
+import type { SeverityCount } from "../../data/workspace";
 
-interface SeverityData {
-  severity: string;
-  findings: number;
-  color: string;
-}
-
-const postureData: SeverityData[] = [
-  {
-    severity: "Critical",
-    findings: 0,
-    color: "#C95C5C",
-  },
-  {
-    severity: "High",
-    findings: 0,
-    color: "#C98A5C",
-  },
-  {
-    severity: "Medium",
-    findings: 0,
-    color: "#C9A45C",
-  },
-  {
-    severity: "Low",
-    findings: 0,
-    color: "#8F887C",
-  },
-  {
-    severity: "Info",
-    findings: 0,
-    color: "#6F777D",
-  },
+const emptyData: SeverityCount[] = [
+  { severity: "Critical", findings: 0, color: "#C95C5C" },
+  { severity: "High", findings: 0, color: "#C98A5C" },
+  { severity: "Medium", findings: 0, color: "#C9A45C" },
+  { severity: "Low", findings: 0, color: "#8F887C" },
+  { severity: "Info", findings: 0, color: "#6F777D" },
 ];
 
-export default function SecurityPosture() {
+export default function SecurityPosture({
+  data,
+}: {
+  data?: SeverityCount[];
+}) {
+  const postureData = data && data.length > 0 ? data : emptyData;
   const totalFindings = postureData.reduce(
     (total, item) => total + item.findings,
-    0
+    0,
   );
 
   return (
@@ -56,10 +36,7 @@ export default function SecurityPosture() {
       <div className="section-header">
         <div>
           <h2>Security Posture</h2>
-
-          <p>
-            Current assessment findings by severity.
-          </p>
+          <p>Current assessment findings by severity.</p>
         </div>
 
         <div className="posture-total">
@@ -115,15 +92,9 @@ export default function SecurityPosture() {
               }}
             />
 
-            <Bar
-              dataKey="findings"
-              radius={[4, 4, 0, 0]}
-            >
+            <Bar dataKey="findings" radius={[4, 4, 0, 0]}>
               {postureData.map((entry) => (
-                <Cell
-                  key={entry.severity}
-                  fill={entry.color}
-                />
+                <Cell key={entry.severity} fill={entry.color} />
               ))}
             </Bar>
           </BarChart>

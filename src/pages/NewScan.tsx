@@ -1,7 +1,8 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
+import type { CustomToolRecord } from "../data/workspace";
 import "../styles/new-scan.css";
 
 type ScanType =
@@ -218,16 +219,17 @@ function formatCommand(
 
 export default function NewScan() {
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
 
     const [name, setName] = useState("");
     const [project, setProject] =
-        useState("");
+        useState(searchParams.get("project") ?? "");
 
     const [scanType, setScanType] =
         useState<ScanType>("Network");
 
     const [target, setTarget] =
-        useState("");
+        useState(searchParams.get("target") ?? "");
 
     const [tool, setTool] =
         useState("nmap");
@@ -241,15 +243,48 @@ export default function NewScan() {
     const [isRunning, setIsRunning] =
         useState(false);
 
+    const [customTools, setCustomTools] = useState<ToolDefinition[]>([]);
+
+    useEffect(() => {
+        let cancelled = false;
+        invoke<CustomToolRecord[]>("list_custom_tools")
+            .then((list) => {
+                if (cancelled) return;
+                setCustomTools(
+                    list.map((ct) => ({
+                        id: ct.id,
+                        name: `${ct.name} (Custom)`,
+                        description: ct.description || "Custom security tool or script.",
+                        types: [
+                            "Web Application",
+                            "API Security",
+                            "Network",
+                            "Authentication",
+                        ],
+                        targetStrategy: ct.target_strategy,
+                        targetFlag: ct.target_flag || undefined,
+                    })),
+                );
+            })
+            .catch(() => {
+                if (!cancelled) setCustomTools([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const allTools = useMemo(() => [...tools, ...customTools], [customTools]);
+
     const availableTools = useMemo(
         () =>
-            tools.filter((item) =>
+            allTools.filter((item) =>
                 item.types.includes(scanType),
             ),
-        [scanType],
+        [allTools, scanType],
     );
 
-    const selectedTool = tools.find(
+    const selectedTool = allTools.find(
         (item) => item.id === tool,
     );
 

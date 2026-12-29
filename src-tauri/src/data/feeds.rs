@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,11 +9,13 @@ use super::nvd_sync;
 
 const SYNC_SOURCE_KEV: &str = "kev";
 const SYNC_SOURCE_MITRE_CTI: &str = "mitre_cti";
+const SYNC_SOURCE_MITRE_MITIGATIONS: &str = "mitre_mitigations";
 
 fn table_row_count(conn: &Connection, table: &str) -> Result<i64, String> {
     let sql = match table {
         "kev" => "SELECT COUNT(*) FROM kev",
         "attack_techniques" => "SELECT COUNT(*) FROM attack_techniques",
+        "mitigations" => "SELECT COUNT(*) FROM mitigations",
         _ => return Err(format!("Unsupported table '{}' for row count.", table)),
     };
 
@@ -21,7 +23,10 @@ fn table_row_count(conn: &Connection, table: &str) -> Result<i64, String> {
         .map_err(|error| format!("Failed to count rows in '{}': {}", table, error))
 }
 
-pub fn seed_static_feeds(conn: &Connection, data_dir: &Path) -> (Option<usize>, Option<(usize, usize)>) {
+pub fn seed_static_feeds(
+    conn: &Connection,
+    data_dir: &Path,
+) -> (Option<usize>, Option<(usize, usize)>, Option<(usize, usize)>) {
     let now = nvd_sync::format_unix_utc(nvd_sync::current_unix_secs());
 
     let kev_loaded = match (
@@ -81,7 +86,42 @@ pub fn seed_static_feeds(conn: &Connection, data_dir: &Path) -> (Option<usize>, 
         }
     };
 
-    (kev_loaded, mitre_loaded)
+    let mitigations_loaded = match (
+        nvd_sync::get_last_synced(conn, SYNC_SOURCE_MITRE_MITIGATIONS),
+        table_row_count(conn, "mitigations"),
+    ) {
+        (Ok(None), Ok(0)) => {
+            let cti_dir = data_dir.join("cti-master");
+            match load_mitre_mitigations(conn, &cti_dir) {
+                Ok((mitigations, links)) => {
+                    if let Err(err) =
+                        nvd_sync::set_last_synced(conn, SYNC_SOURCE_MITRE_MITIGATIONS, &now)
+                    {
+                        eprintln!(
+                            "seed_static_feeds: failed to record mitre_mitigations sync_state: {}",
+                            err
+                        );
+                    }
+                    eprintln!(
+                        "seed_static_feeds: loaded {} mitigation(s) and {} technique mitigation link(s)",
+                        mitigations, links
+                    );
+                    Some((mitigations, links))
+                }
+                Err(err) => {
+                    eprintln!("seed_static_feeds: failed to load MITRE mitigations: {}", err);
+                    None
+                }
+            }
+        }
+        (Ok(Some(_)), _) | (_, Ok(_)) => None,
+        (Err(err), _) | (_, Err(err)) => {
+            eprintln!("seed_static_feeds: failed checking MITRE mitigations state: {}", err);
+            None
+        }
+    };
+
+    (kev_loaded, mitre_loaded, mitigations_loaded)
 }
 
 pub fn load_kev(conn: &Connection, path: &Path) -> Result<usize, String> {
@@ -218,6 +258,174 @@ pub fn load_mitre_cti(conn: &Connection, cti_dir: &Path) -> Result<(usize, usize
     }
 
     Ok((techniques_written, capec_written))
+}
+
+pub fn load_mitre_mitigations(conn: &Connection, cti_dir: &Path) -> Result<(usize, usize), String> {
+    if !cti_dir.is_dir() {
+        return Err(format!(
+            "MITRE CTI directory '{}' does not exist or is not a directory.",
+            cti_dir.display()
+        ));
+    }
+
+    let bundles = discover_attack_bundles(cti_dir);
+    let mut mitigations_written = 0usize;
+    let mut links_written = 0usize;
+    let mut skipped_links = 0usize;
+
+    for bundle_path in &bundles {
+        let objects = read_stix_objects(bundle_path)?;
+        let mut coa_stix_to_id: HashMap<String, String> = HashMap::new();
+        let mut tech_stix_to_id: HashMap<String, String> = HashMap::new();
+
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|error| format!("Failed to start mitigations transaction: {}", error))?;
+
+        {
+            let mut mit_stmt = tx
+                .prepare(
+                    "INSERT INTO mitigations (mitigation_id, name, description)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(mitigation_id) DO UPDATE SET
+                         name = excluded.name,
+                         description = excluded.description",
+                )
+                .map_err(|error| format!("Failed to prepare mitigations upsert: {}", error))?;
+
+            let mut link_stmt = tx
+                .prepare(
+                    "INSERT INTO technique_mitigations (technique_id, mitigation_id, description)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(technique_id, mitigation_id) DO UPDATE SET
+                         description = excluded.description",
+                )
+                .map_err(|error| {
+                    format!("Failed to prepare technique_mitigations upsert: {}", error)
+                })?;
+
+            // First pass: active course-of-action and attack-pattern STIX ID maps
+            for obj in &objects {
+                let deprecated = obj
+                    .get("x_mitre_deprecated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let revoked = obj.get("revoked").and_then(Value::as_bool).unwrap_or(false);
+                if deprecated || revoked {
+                    continue;
+                }
+
+                let obj_type = obj.get("type").and_then(Value::as_str);
+                let stix_id = match obj.get("id").and_then(Value::as_str) {
+                    Some(id) => id,
+                    None => continue,
+                };
+                let ext_id = obj
+                    .get("external_references")
+                    .and_then(Value::as_array)
+                    .and_then(|refs| {
+                        refs.iter().find_map(|r| {
+                            let source = r.get("source_name").and_then(Value::as_str)?;
+                            if is_attack_source(source) {
+                                r.get("external_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            } else {
+                                None
+                            }
+                        })
+                    });
+
+                let Some(ext_id) = ext_id else {
+                    continue;
+                };
+
+                match obj_type {
+                    Some("course-of-action") => {
+                        let name = obj
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        let description = obj
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        mit_stmt
+                            .execute(params![ext_id, name, description])
+                            .map_err(|error| {
+                                format!("Failed to upsert mitigation '{}': {}", ext_id, error)
+                            })?;
+                        coa_stix_to_id.insert(stix_id.to_string(), ext_id.to_string());
+                        mitigations_written += 1;
+                    }
+                    Some("attack-pattern") => {
+                        tech_stix_to_id.insert(stix_id.to_string(), ext_id.to_string());
+                    }
+                    _ => {}
+                }
+            }
+
+            // Second pass: active 'mitigates' relationships
+            for obj in &objects {
+                if obj.get("type").and_then(Value::as_str) != Some("relationship") {
+                    continue;
+                }
+                if obj.get("relationship_type").and_then(Value::as_str) != Some("mitigates") {
+                    continue;
+                }
+                let deprecated = obj
+                    .get("x_mitre_deprecated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let revoked = obj.get("revoked").and_then(Value::as_bool).unwrap_or(false);
+                if deprecated || revoked {
+                    continue;
+                }
+
+                let source_ref = obj.get("source_ref").and_then(Value::as_str);
+                let target_ref = obj.get("target_ref").and_then(Value::as_str);
+                match (
+                    source_ref.and_then(|s| coa_stix_to_id.get(s)),
+                    target_ref.and_then(|t| tech_stix_to_id.get(t)),
+                ) {
+                    (Some(mitigation_id), Some(technique_id)) => {
+                        let description = obj
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        link_stmt
+                            .execute(params![technique_id, mitigation_id, description])
+                            .map_err(|error| {
+                                format!(
+                                    "Failed to upsert mitigation link '{}' -> '{}': {}",
+                                    mitigation_id, technique_id, error
+                                )
+                            })?;
+                        links_written += 1;
+                    }
+                    _ => {
+                        skipped_links += 1;
+                    }
+                }
+            }
+        }
+
+        tx.commit()
+            .map_err(|error| format!("Failed to commit mitigations transaction: {}", error))?;
+    }
+
+    if skipped_links > 0 {
+        eprintln!(
+            "load_mitre_mitigations: skipped {} unresolved mitigates relationship(s)",
+            skipped_links
+        );
+    }
+
+    Ok((mitigations_written, links_written))
 }
 
 fn discover_attack_bundles(cti_dir: &Path) -> Vec<PathBuf> {
@@ -735,12 +943,15 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open in-memory db");
         init_schema(&conn).expect("init schema");
 
-        let (kev_first, mitre_first) = seed_static_feeds(&conn, &data_dir);
+        let (kev_first, mitre_first, mit_first) = seed_static_feeds(&conn, &data_dir);
         let kev_written = kev_first.expect("first run should load kev.json");
         let (tech_written, capec_written) = mitre_first.expect("first run should load cti-master");
+        let (mit_written, link_written) = mit_first.expect("first run should load mitigations");
         assert!(kev_written > 0);
         assert!(tech_written > 0);
         assert!(capec_written > 0);
+        assert!(mit_written > 0);
+        assert!(link_written > 0);
 
         let kev_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM kev", [], |r| r.get(0))
@@ -751,17 +962,25 @@ mod tests {
         let capec_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM capec_entries", [], |r| r.get(0))
             .unwrap();
+        let mit_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mitigations", [], |r| r.get(0))
+            .unwrap();
+        let link_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM technique_mitigations", [], |r| r.get(0))
+            .unwrap();
         eprintln!(
-            "REAL SEED counts: kev={}, attack_techniques={}, capec_entries={}",
-            kev_count, tech_count, capec_count
+            "REAL SEED counts: kev={}, attack_techniques={}, capec_entries={}, mitigations={}, technique_mitigations={}",
+            kev_count, tech_count, capec_count, mit_count, link_count
         );
 
         assert!(nvd_sync::get_last_synced(&conn, SYNC_SOURCE_KEV).unwrap().is_some());
         assert!(nvd_sync::get_last_synced(&conn, SYNC_SOURCE_MITRE_CTI).unwrap().is_some());
+        assert!(nvd_sync::get_last_synced(&conn, SYNC_SOURCE_MITRE_MITIGATIONS).unwrap().is_some());
 
-        let (kev_second, mitre_second) = seed_static_feeds(&conn, &data_dir);
+        let (kev_second, mitre_second, mit_second) = seed_static_feeds(&conn, &data_dir);
         assert_eq!(kev_second, None, "second run must skip KEV reload");
         assert_eq!(mitre_second, None, "second run must skip MITRE CTI reload");
+        assert_eq!(mit_second, None, "second run must skip mitigations reload");
 
         let kev_count_after: i64 = conn
             .query_row("SELECT COUNT(*) FROM kev", [], |r| r.get(0))

@@ -12,8 +12,6 @@ use super::models::{
 };
 
 pub fn run(config: &ScanConfig) -> Result<ScanResult, String> {
-    validate_config(config)?;
-
     let tool = registry::get_tool(&config.tool_id)
         .ok_or_else(|| {
             format!(
@@ -22,12 +20,27 @@ pub fn run(config: &ScanConfig) -> Result<ScanResult, String> {
             )
         })?;
 
-    let detected = detector::detect(tool);
+    let flag = match &tool.target_strategy {
+        TargetStrategy::Flag(f) => Some(*f),
+        TargetStrategy::Append => None,
+    };
+    run_with_command(config, tool.name, tool.command, flag)
+}
+
+pub fn run_with_command(
+    config: &ScanConfig,
+    tool_name: &str,
+    tool_command: &str,
+    target_flag: Option<&str>,
+) -> Result<ScanResult, String> {
+    validate_config(config)?;
+
+    let detected = detector::detect_command(tool_command);
 
     if !detected.installed {
         return Err(format!(
             "Tool '{}' is not installed or could not be detected.",
-            tool.name
+            tool_name
         ));
     }
 
@@ -36,11 +49,11 @@ pub fn run(config: &ScanConfig) -> Result<ScanResult, String> {
         .ok_or_else(|| {
             format!(
                 "Executable for '{}' could not be resolved.",
-                tool.name
+                tool_name
             )
         })?;
 
-    let args = build_arguments(config, tool)?;
+    let args = build_arguments_with_flag(config, target_flag);
 
     let result = executor::execute(
         &executable,
@@ -112,10 +125,10 @@ fn validate_arguments(
     Ok(())
 }
 
-fn build_arguments(
+fn build_arguments_with_flag(
     config: &ScanConfig,
-    tool: &registry::ToolDefinition,
-) -> Result<Vec<String>, String> {
+    target_flag: Option<&str>,
+) -> Vec<String> {
     let mut args = config
         .scan_options
         .iter()
@@ -123,18 +136,39 @@ fn build_arguments(
         .filter(|argument| !argument.is_empty())
         .collect::<Vec<_>>();
 
-    match tool.target_strategy {
-        TargetStrategy::Append => {
-            args.push(config.target.trim().to_string());
-        }
-
-        TargetStrategy::Flag(flag) => {
-            args.push(flag.to_string());
-            args.push(config.target.trim().to_string());
-        }
+    if let Some(flag) = target_flag.map(str::trim).filter(|f| !f.is_empty()) {
+        args.push(flag.to_string());
     }
+    args.push(config.target.trim().to_string());
 
-    Ok(args)
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scans::models::ScanType;
+
+    #[test]
+    fn test_build_arguments_with_flag() {
+        let cfg = ScanConfig {
+            name: "Custom".to_string(),
+            target: "https://example.com".to_string(),
+            target_type: ScanType::WebApplication,
+            project: "Demo".to_string(),
+            tool_id: "my-tool".to_string(),
+            scan_options: vec!["--silent".to_string()],
+        };
+
+        assert_eq!(
+            build_arguments_with_flag(&cfg, None),
+            vec!["--silent", "https://example.com"]
+        );
+        assert_eq!(
+            build_arguments_with_flag(&cfg, Some("-u")),
+            vec!["--silent", "-u", "https://example.com"]
+        );
+    }
 }
 
 fn generate_scan_id() -> String {

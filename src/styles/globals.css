@@ -2691,7 +2691,8 @@ nav {
 }
 
 .form-field input,
-.form-field select {
+.form-field select,
+.form-field textarea {
   width: 100%;
 
   min-height: 42px;
@@ -2723,12 +2724,14 @@ nav {
 }
 
 .form-field input:hover,
-.form-field select:hover {
+.form-field select:hover,
+.form-field textarea:hover {
   border-color: #3a3731;
 }
 
 .form-field input:focus,
-.form-field select:focus {
+.form-field select:focus,
+.form-field textarea:focus {
   border-color: var(--color-gold);
 
   background: var(--color-surface-elevated);
@@ -2739,6 +2742,23 @@ nav {
 
 .form-field select {
   cursor: pointer;
+}
+
+.form-field textarea {
+  min-height: 74px;
+  padding: 10px 12px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.danger-button {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #ef4444;
+}
+
+.danger-button:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.8);
 }
 
 .form-field select option {

@@ -1,6 +1,9 @@
+pub mod cve_mapper;
 pub mod feeds;
 pub mod nvd_sync;
+pub mod reports;
 pub mod store;
+pub mod workspace;
 
 use std::fs;
 use std::path::PathBuf;

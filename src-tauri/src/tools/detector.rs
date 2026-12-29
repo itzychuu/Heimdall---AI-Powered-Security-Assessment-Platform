@@ -12,14 +12,31 @@ pub struct DetectedTool {
 }
 
 pub fn detect(tool: &ToolDefinition) -> DetectedTool {
-    if let Some(path) = find_on_path(tool.command) {
-        let version = detect_version(&path);
+    detect_command(tool.command)
+}
 
-        return DetectedTool {
-            installed: true,
-            executable: Some(path),
-            version,
-        };
+pub fn detect_command(command: &str) -> DetectedTool {
+    let trimmed = command.trim();
+    if !trimmed.is_empty() {
+        let direct = Path::new(trimmed);
+        if direct.is_file() {
+            let path = direct.to_string_lossy().to_string();
+            let version = detect_version(&path);
+            return DetectedTool {
+                installed: true,
+                executable: Some(path),
+                version,
+            };
+        }
+
+        if let Some(path) = find_on_path(trimmed) {
+            let version = detect_version(&path);
+            return DetectedTool {
+                installed: true,
+                executable: Some(path),
+                version,
+            };
+        }
     }
 
     DetectedTool {
@@ -144,4 +161,26 @@ fn looks_like_version(value: &str) -> bool {
     }
 
     saw_digit && saw_dot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_detect_command_direct_file_path() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("heimdall-dummy-tool-{}.txt", nanos));
+        std::fs::write(&path, "dummy").expect("write temp file");
+
+        let result = detect_command(&path.to_string_lossy());
+        let _ = std::fs::remove_file(&path);
+
+        assert!(result.installed);
+        assert!(result.executable.is_some());
+    }
 }

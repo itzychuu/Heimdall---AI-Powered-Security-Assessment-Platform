@@ -15,8 +15,10 @@ import {
   Wifi,
 } from "lucide-react";
 
-import { tools } from "../data/tools";
+import { tools as builtInTools } from "../data/tools";
+import type { CustomToolRecord } from "../data/workspace";
 import type {
+  SecurityTool,
   ToolCategory,
   ToolStatus,
 } from "../types/tool";
@@ -114,6 +116,18 @@ export default function Tools() {
   const [detectionResults, setDetectionResults] =
     useState<Record<string, ToolDetectionResult>>({});
 
+  const [customTools, setCustomTools] = useState<CustomToolRecord[]>([]);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [toolName, setToolName] = useState("");
+  const [toolIdInput, setToolIdInput] = useState("");
+  const [toolCategory, setToolCategory] = useState<ToolCategory>("Utility");
+  const [toolCommand, setToolCommand] = useState("");
+  const [toolStrategy, setToolStrategy] = useState<"append" | "flag">("append");
+  const [toolFlag, setToolFlag] = useState("");
+  const [toolDesc, setToolDesc] = useState("");
+  const [savingTool, setSavingTool] = useState(false);
+  const [toolError, setToolError] = useState("");
+
   const [isDetecting, setIsDetecting] = useState(true);
 
   const [search, setSearch] = useState("");
@@ -131,27 +145,27 @@ export default function Tools() {
   useEffect(() => {
     let cancelled = false;
 
-    async function detectTools() {
+    async function loadTools() {
       try {
         setIsDetecting(true);
 
-        const results =
-          await invoke<ToolDetectionResult[]>(
-            "detect_tools",
-          );
+        const [results, customs] = await Promise.all([
+          invoke<ToolDetectionResult[]>("detect_tools"),
+          invoke<CustomToolRecord[]>("list_custom_tools").catch(
+            () => [] as CustomToolRecord[],
+          ),
+        ]);
 
         if (cancelled) {
           return;
         }
 
         const resultMap = Object.fromEntries(
-          results.map((result) => [
-            result.tool_id,
-            result,
-          ]),
+          results.map((result) => [result.tool_id, result]),
         );
 
         setDetectionResults(resultMap);
+        setCustomTools(customs);
       } catch (error) {
         console.error(
           "Failed to detect security tools:",
@@ -164,17 +178,76 @@ export default function Tools() {
       }
     }
 
-    detectTools();
+    loadTools();
 
     return () => {
       cancelled = true;
     };
   }, []);
 
+  async function handleSaveCustomTool(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!toolName.trim() || !toolCommand.trim()) {
+      setToolError("Tool name and command/path are required.");
+      return;
+    }
+    if (toolStrategy === "flag" && !toolFlag.trim()) {
+      setToolError("Target flag is required when strategy is Flag.");
+      return;
+    }
+
+    setSavingTool(true);
+    setToolError("");
+    try {
+      const saved = await invoke<CustomToolRecord>("save_custom_tool", {
+        tool: {
+          id: toolIdInput.trim(),
+          name: toolName.trim(),
+          description: toolDesc.trim(),
+          category: toolCategory,
+          command: toolCommand.trim(),
+          target_strategy: toolStrategy,
+          target_flag: toolStrategy === "flag" ? toolFlag.trim() : "",
+        },
+      });
+      setCustomTools((current) => [saved, ...current.filter((t) => t.id !== saved.id)]);
+      const updatedDetections = await invoke<ToolDetectionResult[]>("detect_tools");
+      setDetectionResults(
+        Object.fromEntries(updatedDetections.map((r) => [r.tool_id, r])),
+      );
+      setToolName("");
+      setToolIdInput("");
+      setToolCommand("");
+      setToolFlag("");
+      setToolDesc("");
+      setToolStrategy("append");
+      setIsAddOpen(false);
+    } catch (err) {
+      setToolError(String(err));
+    } finally {
+      setSavingTool(false);
+    }
+  }
+
+  const allTools: Array<SecurityTool & { isCustom?: boolean }> = useMemo(() => {
+    const mappedCustom: Array<SecurityTool & { isCustom?: boolean }> = customTools.map(
+      (ct) => ({
+        id: ct.id,
+        name: ct.name,
+        description: ct.description || "Custom security tool or script.",
+        category: (ct.category as ToolCategory) || "Utility",
+        command: ct.command,
+        status: "Unknown",
+        isCustom: true,
+      }),
+    );
+    return [...builtInTools, ...mappedCustom];
+  }, [customTools]);
+
   const filteredTools = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return tools.filter((tool) => {
+    return allTools.filter((tool) => {
       const detection = detectionResults[tool.id];
 
       const actualStatus: ToolStatus =
@@ -209,6 +282,7 @@ export default function Tools() {
       );
     });
   }, [
+    allTools,
     search,
     category,
     status,
@@ -222,7 +296,7 @@ export default function Tools() {
 
   return (
     <div className="page tools-page">
-      <div className="tools-header">
+      <div className="tools-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "16px" }}>
         <div>
           <h1>Tools</h1>
 
@@ -231,6 +305,15 @@ export default function Tools() {
             to Heimdall.
           </p>
         </div>
+
+        <button
+          type="button"
+          className="primary-button"
+          onClick={() => setIsAddOpen(true)}
+        >
+          <span>+</span>
+          Add Custom Tool
+        </button>
       </div>
 
       <section className="card tools-card">
@@ -349,7 +432,7 @@ export default function Tools() {
                     <h2>{tool.name}</h2>
 
                     <span className="tool-category">
-                      {tool.category}
+                      {tool.isCustom ? `Custom · ${tool.category}` : tool.category}
                     </span>
                   </div>
 
@@ -406,6 +489,170 @@ export default function Tools() {
           </div>
         )}
       </section>
+
+      {isAddOpen && (
+        <div
+          className="modal-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingTool) {
+              setIsAddOpen(false);
+            }
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-custom-tool-title"
+          >
+            <div className="modal-header">
+              <div>
+                <h2 id="add-custom-tool-title">Add Custom Tool</h2>
+                <p>Register a local CLI binary or script in Heimdall.</p>
+              </div>
+              <button
+                type="button"
+                className="modal-close"
+                onClick={() => setIsAddOpen(false)}
+                disabled={savingTool}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCustomTool}>
+              <div className="modal-body">
+                <div className="form-row">
+                  <div className="form-field">
+                    <label htmlFor="ct-name">
+                      Name <span className="required">*</span>
+                    </label>
+                    <input
+                      id="ct-name"
+                      type="text"
+                      value={toolName}
+                      onChange={(e) => setToolName(e.target.value)}
+                      placeholder="e.g. Custom Subdomain Scanner"
+                      autoFocus
+                      disabled={savingTool}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="ct-id">ID (optional slug)</label>
+                    <input
+                      id="ct-id"
+                      type="text"
+                      value={toolIdInput}
+                      onChange={(e) => setToolIdInput(e.target.value)}
+                      placeholder="auto-generated"
+                      disabled={savingTool}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="ct-command">
+                    Command or Executable Path <span className="required">*</span>
+                  </label>
+                  <input
+                    id="ct-command"
+                    type="text"
+                    value={toolCommand}
+                    onChange={(e) => setToolCommand(e.target.value)}
+                    placeholder="e.g. httpx or C:\tools\scanner.exe"
+                    disabled={savingTool}
+                  />
+                </div>
+
+                <div className="form-row">
+                  <div className="form-field">
+                    <label htmlFor="ct-category">Category</label>
+                    <select
+                      id="ct-category"
+                      value={toolCategory}
+                      onChange={(e) =>
+                        setToolCategory(e.target.value as ToolCategory)
+                      }
+                      disabled={savingTool}
+                    >
+                      {categories
+                        .filter((c) => c !== "All categories")
+                        .map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="ct-strategy">Target Strategy</label>
+                    <select
+                      id="ct-strategy"
+                      value={toolStrategy}
+                      onChange={(e) =>
+                        setToolStrategy(e.target.value as "append" | "flag")
+                      }
+                      disabled={savingTool}
+                    >
+                      <option value="append">Append target</option>
+                      <option value="flag">Flag + target</option>
+                    </select>
+                  </div>
+                </div>
+
+                {toolStrategy === "flag" && (
+                  <div className="form-field">
+                    <label htmlFor="ct-flag">
+                      Target Flag <span className="required">*</span>
+                    </label>
+                    <input
+                      id="ct-flag"
+                      type="text"
+                      value={toolFlag}
+                      onChange={(e) => setToolFlag(e.target.value)}
+                      placeholder="e.g. -u or -h"
+                      disabled={savingTool}
+                    />
+                  </div>
+                )}
+
+                <div className="form-field">
+                  <label htmlFor="ct-desc">Description</label>
+                  <textarea
+                    id="ct-desc"
+                    value={toolDesc}
+                    onChange={(e) => setToolDesc(e.target.value)}
+                    placeholder="What this tool or script checks"
+                    disabled={savingTool}
+                  />
+                </div>
+
+                {toolError && <span className="form-error">{toolError}</span>}
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setIsAddOpen(false)}
+                  disabled={savingTool}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={savingTool || !toolName.trim() || !toolCommand.trim()}
+                >
+                  {savingTool ? "Saving..." : "Save Tool"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

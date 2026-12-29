@@ -17,11 +17,12 @@ import {
   Wrench,
 } from "lucide-react";
 
+import {
+  formatBytes,
+  type AppSettings,
+  type LocalModelInfo,
+} from "../data/workspace";
 import "../styles/settings.css";
-
-interface AppSettings {
-  nvd_api_key: string;
-}
 
 type SettingsSection =
   | "General"
@@ -98,10 +99,25 @@ export default function Settings() {
   const [autoDetectTools, setAutoDetectTools] =
     useState(true);
 
-  const [aiProvider, setAiProvider] =
-    useState("Local");
-
   const [nvdApiKey, setNvdApiKey] = useState("");
+  const [llmProvider, setLlmProvider] = useState<"local" | "cloud">("local");
+  const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
+  const [ollamaModel, setOllamaModel] = useState("qwen3:4b-instruct");
+  const [cloudApiUrl, setCloudApiUrl] = useState("https://api.openai.com/v1");
+  const [cloudApiKey, setCloudApiKey] = useState("");
+  const [cloudModel, setCloudModel] = useState("");
+
+  const [localModels, setLocalModels] = useState<LocalModelInfo[]>([]);
+  const [detectingModels, setDetectingModels] = useState(false);
+  const [modelDetectNote, setModelDetectNote] = useState("");
+
+  const [savingLlm, setSavingLlm] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmStatus, setLlmStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
   const [savingKey, setSavingKey] = useState(false);
   const [keyStatus, setKeyStatus] = useState<{
     kind: "success" | "error";
@@ -114,6 +130,39 @@ export default function Settings() {
     message: string;
   } | null>(null);
 
+  function currentSettings(): AppSettings {
+    return {
+      nvd_api_key: nvdApiKey.trim(),
+      llm_provider: llmProvider,
+      ollama_url: ollamaUrl.trim() || "http://127.0.0.1:11434",
+      ollama_model: ollamaModel.trim() || "qwen3:4b-instruct",
+      cloud_api_url: cloudApiUrl.trim() || "https://api.openai.com/v1",
+      cloud_api_key: cloudApiKey.trim(),
+      cloud_model: cloudModel.trim(),
+    };
+  }
+
+  async function detectLocalModels(urlOverride?: string) {
+    setDetectingModels(true);
+    setModelDetectNote("");
+    try {
+      const models = await invoke<LocalModelInfo[]>("list_local_models", {
+        ollamaUrl: (urlOverride ?? ollamaUrl).trim() || null,
+      });
+      setLocalModels(models);
+      if (models.length === 0) {
+        setModelDetectNote("No local Ollama models detected.");
+      } else {
+        setModelDetectNote(`Detected ${models.length} local model${models.length === 1 ? "" : "s"}.`);
+      }
+    } catch (err) {
+      setLocalModels([]);
+      setModelDetectNote(String(err));
+    } finally {
+      setDetectingModels(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
 
@@ -121,6 +170,12 @@ export default function Settings() {
       .then((settings) => {
         if (active) {
           setNvdApiKey(settings.nvd_api_key ?? "");
+          setLlmProvider(settings.llm_provider === "cloud" ? "cloud" : "local");
+          setOllamaUrl(settings.ollama_url || "http://127.0.0.1:11434");
+          setOllamaModel(settings.ollama_model || "qwen3:4b-instruct");
+          setCloudApiUrl(settings.cloud_api_url || "https://api.openai.com/v1");
+          setCloudApiKey(settings.cloud_api_key ?? "");
+          setCloudModel(settings.cloud_model ?? "");
         }
       })
       .catch(() => {
@@ -131,6 +186,13 @@ export default function Settings() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (activeSection === "AI Assistant" && llmProvider === "local") {
+      detectLocalModels();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, llmProvider]);
 
   async function handleSaveNvdApiKey() {
     const trimmed = nvdApiKey.trim();
@@ -147,7 +209,7 @@ export default function Settings() {
 
     try {
       const saved = await invoke<AppSettings>("save_settings", {
-        settings: { nvd_api_key: trimmed },
+        settings: currentSettings(),
       });
       setNvdApiKey(saved.nvd_api_key);
       setKeyStatus({
@@ -161,6 +223,48 @@ export default function Settings() {
       });
     } finally {
       setSavingKey(false);
+    }
+  }
+
+  async function handleSaveLlmSettings() {
+    setSavingLlm(true);
+    setLlmStatus(null);
+    try {
+      const saved = await invoke<AppSettings>("save_settings", {
+        settings: currentSettings(),
+      });
+      setLlmProvider(saved.llm_provider);
+      setOllamaUrl(saved.ollama_url);
+      setOllamaModel(saved.ollama_model);
+      setCloudApiUrl(saved.cloud_api_url);
+      setCloudApiKey(saved.cloud_api_key);
+      setCloudModel(saved.cloud_model);
+      setLlmStatus({
+        kind: "success",
+        message: `AI provider settings saved (${saved.llm_provider === "cloud" ? saved.cloud_model || "cloud" : saved.ollama_model}).`,
+      });
+    } catch (err) {
+      setLlmStatus({
+        kind: "error",
+        message: String(err),
+      });
+    } finally {
+      setSavingLlm(false);
+    }
+  }
+
+  async function handleTestLlmConnection() {
+    setTestingLlm(true);
+    setLlmStatus(null);
+    try {
+      const msg = await invoke<string>("test_llm_connection", {
+        settings: currentSettings(),
+      });
+      setLlmStatus({ kind: "success", message: msg });
+    } catch (err) {
+      setLlmStatus({ kind: "error", message: String(err) });
+    } finally {
+      setTestingLlm(false);
     }
   }
 
@@ -399,17 +503,15 @@ export default function Settings() {
         <div className="settings-section-header">
           <div>
             <h2>AI Assistant</h2>
-
             <p>
-              Configure the AI provider used by Heimdall.
+              Choose a local Ollama model (auto-detected) or a cloud
+              OpenAI-compatible endpoint.
             </p>
           </div>
         </div>
 
         <div className="settings-group">
-          <div className="settings-group-title">
-            Provider
-          </div>
+          <div className="settings-group-title">Provider</div>
 
           <div className="settings-row">
             <div className="settings-row-icon">
@@ -418,60 +520,206 @@ export default function Settings() {
 
             <div className="settings-row-content">
               <strong>AI provider</strong>
-
               <span>
-                Choose where Heimdall's AI assistant gets
-                its responses.
+                Choose whether Heimdall runs reasoning locally or via a cloud API.
               </span>
             </div>
 
             <select
-              value={aiProvider}
-              onChange={(event) =>
-                setAiProvider(event.target.value)
-              }
+              value={llmProvider}
+              onChange={(event) => {
+                setLlmProvider(event.target.value as "local" | "cloud");
+              }}
               className="settings-select"
+              aria-label="AI provider"
             >
-              <option value="Local">Local</option>
-              <option value="Remote">
-                Remote provider
-              </option>
+              <option value="local">Local (Ollama)</option>
+              <option value="cloud">Cloud (OpenAI-compatible)</option>
             </select>
           </div>
 
+          {llmProvider === "local" ? (
+            <>
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <Bot size={18} />
+                </div>
+                <div className="settings-row-content">
+                  <strong>Ollama URL</strong>
+                  <span>Base URL of your local Ollama server.</span>
+                </div>
+                <input
+                  type="text"
+                  value={ollamaUrl}
+                  onChange={(event) => setOllamaUrl(event.target.value)}
+                  className="settings-text-input"
+                  aria-label="Ollama URL"
+                  placeholder="http://127.0.0.1:11434"
+                />
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <RefreshCw
+                    size={18}
+                    className={detectingModels ? "settings-spin" : ""}
+                  />
+                </div>
+                <div className="settings-row-content">
+                  <strong>Local Model</strong>
+                  <span>
+                    {modelDetectNote ||
+                      "Select any installed local model or enter a model tag."}
+                  </span>
+                </div>
+                <div className="settings-inline-controls">
+                  {localModels.length > 0 ? (
+                    <select
+                      value={ollamaModel}
+                      onChange={(event) => setOllamaModel(event.target.value)}
+                      className="settings-select"
+                      aria-label="Select local model"
+                    >
+                      {!localModels.some((m) => m.name === ollamaModel) &&
+                        ollamaModel && (
+                          <option value={ollamaModel}>{ollamaModel}</option>
+                        )}
+                      {localModels.map((model) => (
+                        <option key={model.name} value={model.name}>
+                          {model.name}
+                          {model.size_bytes
+                            ? ` (${formatBytes(model.size_bytes)})`
+                            : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={ollamaModel}
+                      onChange={(event) => setOllamaModel(event.target.value)}
+                      className="settings-text-input"
+                      aria-label="Local model name"
+                      placeholder="qwen3:4b-instruct"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="settings-value-button"
+                    onClick={() => detectLocalModels()}
+                    disabled={detectingModels}
+                  >
+                    {detectingModels ? "Scanning..." : "Refresh"}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <Bot size={18} />
+                </div>
+                <div className="settings-row-content">
+                  <strong>API Base URL</strong>
+                  <span>OpenAI-compatible endpoint base URL (without /chat/completions).</span>
+                </div>
+                <input
+                  type="text"
+                  value={cloudApiUrl}
+                  onChange={(event) => setCloudApiUrl(event.target.value)}
+                  className="settings-text-input"
+                  aria-label="Cloud API base URL"
+                  placeholder="https://api.openai.com/v1"
+                />
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <KeyRound size={18} />
+                </div>
+                <div className="settings-row-content">
+                  <strong>API Key</strong>
+                  <span>Stored locally in settings.json outside the repository.</span>
+                </div>
+                <input
+                  type="password"
+                  value={cloudApiKey}
+                  onChange={(event) => setCloudApiKey(event.target.value)}
+                  className="settings-text-input"
+                  aria-label="Cloud API key"
+                  placeholder="Enter API key"
+                />
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <Bot size={18} />
+                </div>
+                <div className="settings-row-content">
+                  <strong>Model</strong>
+                  <span>Model identifier accepted by the endpoint.</span>
+                </div>
+                <input
+                  type="text"
+                  value={cloudModel}
+                  onChange={(event) => setCloudModel(event.target.value)}
+                  className="settings-text-input"
+                  aria-label="Cloud model name"
+                  placeholder="e.g. gpt-4o-mini"
+                />
+              </div>
+            </>
+          )}
+
           <div className="settings-row">
-            <div className="settings-row-icon">
-              <Bot size={18} />
-            </div>
-
             <div className="settings-row-content">
-              <strong>Model</strong>
-
+              <strong>Apply &amp; verify</strong>
               <span>
-                The model that will power the AI Assistant.
+                Save your active provider and optionally test connectivity.
               </span>
             </div>
-
-            <button
-              type="button"
-              className="settings-value-button"
-            >
-              Not configured
-              <ChevronRight size={16} />
-            </button>
+            <div className="settings-inline-controls">
+              <button
+                type="button"
+                className="settings-value-button"
+                onClick={handleTestLlmConnection}
+                disabled={testingLlm || savingLlm}
+              >
+                {testingLlm ? "Testing..." : "Test Connection"}
+              </button>
+              <button
+                type="button"
+                className="settings-sync-button"
+                onClick={handleSaveLlmSettings}
+                disabled={savingLlm || testingLlm}
+              >
+                {savingLlm ? "Saving..." : "Save Settings"}
+              </button>
+            </div>
           </div>
+
+          {llmStatus && (
+            <div
+              className={`settings-status-message ${
+                llmStatus.kind === "error"
+                  ? "settings-status-error"
+                  : "settings-status-success"
+              }`}
+            >
+              {llmStatus.message}
+            </div>
+          )}
         </div>
 
         <div className="settings-info-box">
           <Bot size={17} />
-
           <div>
-            <strong>Local AI</strong>
-
+            <strong>{llmProvider === "local" ? "Local AI (Ollama)" : "Cloud AI"}</strong>
             <p>
-              Local models can eventually be connected
-              through providers such as Ollama, keeping
-              supported AI workloads on your machine.
+              {llmProvider === "local"
+                ? "Heimdall detects installed Ollama models via /api/tags (with CLI fallback) and keeps prompts on your machine."
+                : "Supports any OpenAI-compatible Chat Completions endpoint (OpenAI, OpenRouter, Groq, Gemini OpenAI-compat, vLLM)."}
             </p>
           </div>
         </div>

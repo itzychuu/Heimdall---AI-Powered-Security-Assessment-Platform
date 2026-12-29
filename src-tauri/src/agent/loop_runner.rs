@@ -33,6 +33,7 @@ pub struct AssessmentLoop {
 }
 
 impl AssessmentLoop {
+    #[allow(dead_code)]
     pub fn new(options: AssessmentLoopOptions) -> Self {
         let runtime = AgentRuntime::new(&options.ollama_url, &options.model);
         let context = AgentContext::discover_installed_tools();
@@ -46,6 +47,15 @@ impl AssessmentLoop {
     #[allow(dead_code)]
     pub fn with_context(options: AssessmentLoopOptions, context: AgentContext) -> Self {
         let runtime = AgentRuntime::new(&options.ollama_url, &options.model);
+        Self {
+            runtime,
+            context,
+            options,
+        }
+    }
+
+    pub fn with_runtime(options: AssessmentLoopOptions, runtime: AgentRuntime) -> Self {
+        let context = AgentContext::discover_installed_tools();
         Self {
             runtime,
             context,

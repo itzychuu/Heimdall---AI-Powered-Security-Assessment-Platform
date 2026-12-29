@@ -56,6 +56,7 @@ pub struct RunAssessmentLoopRequest {
 
 #[tauri::command]
 pub async fn run_assessment_loop(
+    app: tauri::AppHandle,
     request: RunAssessmentLoopRequest,
 ) -> Result<AssessmentState, String> {
     if request.target.trim().is_empty() {
@@ -66,13 +67,23 @@ pub async fn run_assessment_loop(
         return Err("Assessment objective cannot be empty.".to_string());
     }
 
+    let settings = crate::commands::data::load_settings(&app)?;
+    let runtime = AgentRuntime::from_config(
+        &settings.llm_provider,
+        &settings.ollama_url,
+        &settings.ollama_model,
+        &settings.cloud_api_url,
+        &settings.cloud_api_key,
+        &settings.cloud_model,
+    )?;
+
     let loop_options = AssessmentLoopOptions {
-        ollama_url: "http://127.0.0.1:11434".to_string(),
-        model: "qwen3:4b-instruct".to_string(),
+        ollama_url: settings.ollama_url,
+        model: runtime.model().to_string(),
         max_iterations: request.max_iterations.unwrap_or(5),
     };
 
-    let assessment_loop = AssessmentLoop::new(loop_options);
+    let assessment_loop = AssessmentLoop::with_runtime(loop_options, runtime);
 
     let assessment_req = AssessmentRequest {
         target: AssessmentTarget {
@@ -87,6 +98,7 @@ pub async fn run_assessment_loop(
 
 #[tauri::command]
 pub async fn agent_reason(
+    app: tauri::AppHandle,
     request: AgentReasonRequest,
 ) -> Result<AgentReasonResponse, String> {
     let prompt = request.prompt.trim();
@@ -105,10 +117,15 @@ pub async fn agent_reason(
         );
     }
 
-    let runtime = AgentRuntime::new(
-        "http://127.0.0.1:11434",
-        "qwen3:4b-instruct",
-    );
+    let settings = crate::commands::data::load_settings(&app)?;
+    let runtime = AgentRuntime::from_config(
+        &settings.llm_provider,
+        &settings.ollama_url,
+        &settings.ollama_model,
+        &settings.cloud_api_url,
+        &settings.cloud_api_key,
+        &settings.cloud_model,
+    )?;
 
     let context =
         AgentContext::discover_installed_tools();
@@ -442,4 +459,120 @@ mod tests {
             append_args
         );
     }
+}
+
+// --- Phase 6: Safe Approval-Gated Verification Agent ---
+
+#[tauri::command]
+pub async fn propose_verification_checks(
+    app: tauri::AppHandle,
+    finding_id: String,
+) -> Result<Vec<crate::agent::verifier::VerificationProposal>, String> {
+    let conn = crate::data::get_connection(&app)?;
+    let finding = crate::data::workspace::get_finding(&conn, &finding_id)?
+        .ok_or_else(|| format!("Finding '{}' not found.", finding_id))?;
+
+    let cve_text = format!(
+        "{}\n{}\n{}",
+        finding.cve_ids, finding.title, finding.description
+    );
+    let cwe_text = format!(
+        "{}\n{}\n{}",
+        finding.cwe_ids, finding.title, finding.description
+    );
+    let cve_ids = crate::data::cve_mapper::extract_cve_ids(&cve_text);
+    let cwe_ids = crate::data::cve_mapper::extract_cwe_ids(&cwe_text);
+
+    Ok(crate::agent::verifier::build_verification_proposals(
+        &finding.target,
+        &cve_ids,
+        &cwe_ids,
+        |tool_id| {
+            crate::tools::registry::get_tool(tool_id)
+                .map(|tool| crate::tools::detector::detect(tool).installed)
+                .unwrap_or(false)
+        },
+    ))
+}
+
+#[tauri::command]
+pub async fn run_verification_check(
+    app: tauri::AppHandle,
+    finding_id: String,
+    proposal: crate::agent::verifier::VerificationProposal,
+    append_evidence: bool,
+) -> Result<crate::agent::verifier::VerificationOutcome, String> {
+    let conn = crate::data::get_connection(&app)?;
+    let mut finding = crate::data::workspace::get_finding(&conn, &finding_id)?
+        .ok_or_else(|| format!("Finding '{}' not found.", finding_id))?;
+
+    crate::agent::verifier::validate_proposal_scope(
+        &finding.target,
+        &proposal.tool_id,
+        &proposal.target,
+    )?;
+
+    let tool = crate::tools::registry::get_tool(&proposal.tool_id)
+        .ok_or_else(|| format!("Tool '{}' is not registered.", proposal.tool_id))?;
+    let detected = crate::tools::detector::detect(tool);
+    if !detected.installed {
+        return Err(format!("Tool '{}' is not installed.", tool.name));
+    }
+    let executable = detected
+        .executable
+        .ok_or_else(|| format!("Executable for '{}' could not be resolved.", tool.name))?;
+
+    let args = proposal.args.clone();
+    let exec_result = tauri::async_runtime::spawn_blocking(move || {
+        crate::process::executor::execute(&executable, &args)
+    })
+    .await
+    .map_err(|error| format!("Verification task failed: {}", error))??;
+
+    let summary = if proposal.tool_id == "searchsploit" {
+        let refs = crate::agent::verifier::parse_searchsploit_json(&exec_result.stdout);
+        if refs.is_empty() {
+            "No matching Exploit-DB references found locally.".to_string()
+        } else {
+            format!(
+                "Found {} Exploit-DB reference(s): {}",
+                refs.len(),
+                refs.iter()
+                    .take(5)
+                    .map(|r| format!("EDB-{} ({})", r.edb_id, r.title))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        }
+    } else if exec_result.exit_code == Some(0) {
+        format!("Verification completed (exit 0) via {}.", proposal.tool_id)
+    } else {
+        format!(
+            "Verification exited with code {:?} via {}.",
+            exec_result.exit_code, proposal.tool_id
+        )
+    };
+
+    let outcome = crate::agent::verifier::VerificationOutcome {
+        proposal_id: proposal.proposal_id,
+        tool_id: proposal.tool_id,
+        args: proposal.args,
+        stdout: exec_result.stdout,
+        stderr: exec_result.stderr,
+        exit_code: exec_result.exit_code,
+        summary,
+    };
+
+    if append_evidence {
+        let ts = crate::data::reports::now_utc();
+        let entry = crate::agent::verifier::format_verification_evidence(&outcome, &ts);
+        finding.evidence = if finding.evidence.trim().is_empty() {
+            entry
+        } else {
+            format!("{}\n\n{}", finding.evidence.trim(), entry)
+        };
+        crate::data::workspace::save_finding(&conn, &finding)?;
+    }
+
+    Ok(outcome)
 }

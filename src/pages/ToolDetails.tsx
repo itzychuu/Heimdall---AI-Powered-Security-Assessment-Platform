@@ -15,8 +15,10 @@ import {
   Wifi,
 } from "lucide-react";
 
-import { tools } from "../data/tools";
+import { tools as builtInTools } from "../data/tools";
+import type { CustomToolRecord } from "../data/workspace";
 import type {
+  SecurityTool,
   ToolCategory,
   ToolStatus,
 } from "../types/tool";
@@ -125,9 +127,46 @@ export default function ToolDetails() {
   const [installationError, setInstallationError] =
     useState("");
 
-  const tool = tools.find(
-    (item) => item.id === toolId,
-  );
+  const [customTool, setCustomTool] = useState<CustomToolRecord | null>(null);
+  const [loadingCustom, setLoadingCustom] = useState(true);
+
+  const builtInTool = builtInTools.find((item) => item.id === toolId);
+  const tool: (SecurityTool & { isCustom?: boolean }) | undefined = builtInTool
+    ? builtInTool
+    : customTool
+      ? {
+          id: customTool.id,
+          name: customTool.name,
+          description: customTool.description || "Custom security tool or script.",
+          category: (customTool.category as ToolCategory) || "Utility",
+          command: customTool.command,
+          status: "Unknown",
+          isCustom: true,
+        }
+      : undefined;
+
+  useEffect(() => {
+    if (builtInTool || !toolId) {
+      setLoadingCustom(false);
+      return;
+    }
+    let cancelled = false;
+    invoke<CustomToolRecord[]>("list_custom_tools")
+      .then((list) => {
+        if (!cancelled) {
+          setCustomTool(list.find((item) => item.id === toolId) ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCustomTool(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCustom(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [builtInTool, toolId]);
 
   useEffect(() => {
     if (!tool) {
@@ -174,6 +213,36 @@ export default function ToolDetails() {
       cancelled = true;
     };
   }, [tool]);
+
+  async function handleDeleteCustomTool() {
+    if (!tool?.isCustom) return;
+    if (!window.confirm(`Delete custom tool "${tool.name}"?`)) {
+      return;
+    }
+    try {
+      await invoke<boolean>("delete_custom_tool", { id: tool.id });
+      navigate("/tools");
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  if (loadingCustom) {
+    return (
+      <div className="page tool-details-page">
+        <button
+          className="tool-details-back"
+          onClick={() => navigate("/tools")}
+        >
+          <ArrowLeft size={16} />
+          Back to Tools
+        </button>
+        <section className="card tool-not-found">
+          <h2>Loading tool...</h2>
+        </section>
+      </div>
+    );
+  }
 
   if (!tool) {
     return (
@@ -388,7 +457,7 @@ export default function ToolDetails() {
               <ToolStatus status={actualStatus} />
             </div>
 
-            <p className="tool-details-command">
+              <p className="tool-details-command">
               <Terminal size={14} />
 
               <code>{tool.command}</code>
@@ -399,6 +468,16 @@ export default function ToolDetails() {
             </p>
           </div>
         </div>
+
+        {tool.isCustom && (
+          <button
+            type="button"
+            className="secondary-button danger-button"
+            onClick={handleDeleteCustomTool}
+          >
+            Delete Tool
+          </button>
+        )}
       </div>
 
       {/* Overview */}

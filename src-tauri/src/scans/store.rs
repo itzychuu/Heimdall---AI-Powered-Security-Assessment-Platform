@@ -114,3 +114,17 @@ pub fn list_scans(
 ) -> Result<Vec<ScanResult>, String> {
     read_scans(app)
 }
+
+pub fn delete_scan(
+    app: &AppHandle,
+    scan_id: &str,
+) -> Result<bool, String> {
+    let mut scans = read_scans(app)?;
+    let before = scans.len();
+    scans.retain(|scan| scan.scan_id != scan_id);
+    if scans.len() == before {
+        return Ok(false);
+    }
+    write_scans(app, &scans)?;
+    Ok(true)
+}

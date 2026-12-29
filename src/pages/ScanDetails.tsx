@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import type { Scan } from "../types/scan";
+import {
+  cvssToSeverity,
+  formatMitigationsText,
+  type CveMappingResult,
+  type FindingRecord,
+  type ScanAnalysisResult,
+} from "../data/workspace";
+import CveMappingCard from "../components/ui/CveMappingCard";
 
 interface BackendScanResult {
   scan_id: string;
@@ -86,14 +94,23 @@ function normalizeStatus(
 
 export default function ScanDetails() {
   const { scanId } = useParams<{ scanId: string }>();
+  const navigate = useNavigate();
 
   const [backendScan, setBackendScan] =
     useState<BackendScanResult | null>(null);
 
+  const [linkedFindings, setLinkedFindings] =
+    useState<FindingRecord[]>([]);
+
+  const [cveAnalysis, setCveAnalysis] =
+    useState<ScanAnalysisResult | null>(null);
+  const [analyzingCves, setAnalyzingCves] = useState(false);
+  const [savingCveId, setSavingCveId] = useState<string | null>(null);
+
   const [isLoading, setIsLoading] =
     useState(true);
 
-  const [, setLoadError] =
+  const [loadError, setLoadError] =
     useState("");
 
   useEffect(() => {
@@ -110,13 +127,18 @@ export default function ScanDetails() {
         setIsLoading(true);
         setLoadError("");
 
-        const result =
-          await invoke<BackendScanResult | null>(
-            "get_scan",
-            {
-              scanId,
-            },
-          );
+        const [result, allFindings] =
+          await Promise.all([
+            invoke<BackendScanResult | null>(
+              "get_scan",
+              {
+                scanId,
+              },
+            ),
+            invoke<FindingRecord[]>(
+              "list_findings",
+            ).catch(() => [] as FindingRecord[]),
+          ]);
 
         if (cancelled) {
           return;
@@ -128,6 +150,9 @@ export default function ScanDetails() {
         }
 
         setBackendScan(result);
+        setLinkedFindings(
+          allFindings.filter((f) => f.scan_id === result.scan_id),
+        );
       } catch (error) {
         if (cancelled) {
           return;
@@ -186,11 +211,75 @@ export default function ScanDetails() {
           ? "Completed"
           : "In progress",
 
-      findings: 0,
+      findings: linkedFindings.length,
 
-      critical: 0,
+      critical: linkedFindings.filter(
+        (f) => f.severity === "Critical",
+      ).length,
     }
     : undefined;
+
+  async function handleDeleteScan() {
+    if (!backendScan) return;
+    if (!window.confirm(`Delete scan "${backendScan.name}"?`)) {
+      return;
+    }
+    try {
+      await invoke<boolean>("delete_scan", { scanId: backendScan.scan_id });
+      navigate("/scans");
+    } catch (error) {
+      setLoadError(String(error));
+    }
+  }
+
+  async function handleAnalyzeCves() {
+    if (!backendScan) return;
+    setAnalyzingCves(true);
+    setLoadError("");
+    try {
+      const result = await invoke<ScanAnalysisResult>("analyze_scan_cves", {
+        scanId: backendScan.scan_id,
+      });
+      setCveAnalysis(result);
+    } catch (error) {
+      setLoadError(String(error));
+    } finally {
+      setAnalyzingCves(false);
+    }
+  }
+
+  async function handleSaveCveAsFinding(mapped: CveMappingResult) {
+    if (!backendScan) return;
+    setSavingCveId(mapped.cve_id);
+    setLoadError("");
+    try {
+      const saved = await invoke<FindingRecord>("save_finding", {
+        finding: {
+          id: "",
+          title: `${mapped.cve_id}${mapped.kev ? " (CISA KEV)" : ""}`,
+          severity: cvssToSeverity(mapped.cvss_score),
+          status: "Open",
+          target: backendScan.target,
+          project: backendScan.project,
+          scan_id: backendScan.scan_id,
+          description: mapped.description,
+          evidence: `Detected in scan ${backendScan.scan_id} (${backendScan.tool_id}).`,
+          impact:
+            mapped.cvss_score !== null
+              ? `CVSS base score ${mapped.cvss_score.toFixed(1)}.`
+              : "",
+          remediation: formatMitigationsText(mapped),
+          cve_ids: mapped.cve_id,
+          cwe_ids: mapped.cwe_ids.join(","),
+        },
+      });
+      setLinkedFindings((current) => [saved, ...current]);
+    } catch (error) {
+      setLoadError(String(error));
+    } finally {
+      setSavingCveId(null);
+    }
+  }
 
   if (isLoading) {
     return (
@@ -280,14 +369,13 @@ export default function ScanDetails() {
         </div>
 
         <div className="scan-detail-actions">
-          {isRunning && (
-            <button
-              type="button"
-              className="secondary-button danger-button"
-            >
-              Stop Scan
-            </button>
-          )}
+          <button
+            type="button"
+            className="secondary-button danger-button"
+            onClick={handleDeleteScan}
+          >
+            {isRunning ? "Remove Scan" : "Delete Scan"}
+          </button>
 
           <Link
             to="/scans/new"
@@ -298,6 +386,16 @@ export default function ScanDetails() {
           </Link>
         </div>
       </div>
+
+      {loadError && (
+        <div
+          className="new-scan-error"
+          role="alert"
+          style={{ marginBottom: "16px" }}
+        >
+          {loadError}
+        </div>
+      )}
 
       {/* =====================================================
           METRICS
@@ -771,15 +869,90 @@ export default function ScanDetails() {
             </p>
           </div>
 
-          <Link
-            to="/findings"
-            className="section-link"
-          >
-            View all →
-          </Link>
+          <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={handleAnalyzeCves}
+              disabled={analyzingCves}
+            >
+              {analyzingCves ? "Analyzing..." : "Analyze & Map CVEs"}
+            </button>
+
+            <Link
+              to={`/findings?new=1&scan=${encodeURIComponent(backendScan.scan_id)}&target=${encodeURIComponent(backendScan.target)}&project=${encodeURIComponent(backendScan.project)}`}
+              className="secondary-button"
+            >
+              + Add Finding
+            </Link>
+
+            <Link
+              to="/findings"
+              className="section-link"
+            >
+              View all →
+            </Link>
+          </div>
         </div>
 
-        {scan.findings === 0 ? (
+        {cveAnalysis && (
+          <div style={{ marginBottom: "18px" }}>
+            <div className="cve-chip-row" style={{ marginBottom: "10px" }}>
+              <span className="cve-chip">
+                Extracted CVEs: {cveAnalysis.extracted_cve_ids.length}
+              </span>
+              <span className="cve-chip">
+                Extracted CWEs: {cveAnalysis.extracted_cwe_ids.length}
+              </span>
+              {cveAnalysis.kev_matches.length > 0 && (
+                <span className="cve-chip cve-chip-kev">
+                  KEV Matches: {cveAnalysis.kev_matches.length}
+                </span>
+              )}
+            </div>
+
+            {cveAnalysis.mapped_cves.length === 0 &&
+              cveAnalysis.unmapped_cve_ids.length === 0 && (
+                <p style={{ color: "#8f887c", fontSize: "12px" }}>
+                  No CVE or CWE identifiers found in scan output.
+                </p>
+              )}
+
+            {cveAnalysis.mapped_cves.length > 0 && (
+              <div className="cve-map-list">
+                {cveAnalysis.mapped_cves.map((mapped) => (
+                  <CveMappingCard
+                    key={mapped.cve_id}
+                    result={mapped}
+                    actions={
+                      <button
+                        type="button"
+                        className="primary-button"
+                        onClick={() => handleSaveCveAsFinding(mapped)}
+                        disabled={savingCveId === mapped.cve_id}
+                      >
+                        {savingCveId === mapped.cve_id
+                          ? "Saving..."
+                          : "Save as Finding"}
+                      </button>
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
+            {cveAnalysis.unmapped_cve_ids.length > 0 && (
+              <div className="cve-map-note">
+                Not found in local CVE DB:{" "}
+                <strong>{cveAnalysis.unmapped_cve_ids.join(", ")}</strong>. Run{" "}
+                <strong>Settings → Workspace → Sync CVE Database</strong> to
+                fetch full NVD details.
+              </div>
+            )}
+          </div>
+        )}
+
+        {linkedFindings.length === 0 ? (
           <div className="scan-findings-empty">
             <strong>
               No findings recorded
@@ -793,25 +966,26 @@ export default function ScanDetails() {
           </div>
         ) : (
           <div className="scan-finding-list">
-            <div className="scan-finding-item">
-              <span className="finding-severity critical">
-                Critical
-              </span>
-
-              <div>
-                <strong>
-                  Security Finding
-                </strong>
-
-                <span>
-                  View the finding details.
+            {linkedFindings.map((finding) => (
+              <Link
+                key={finding.id}
+                to={`/findings/${finding.id}`}
+                className="scan-finding-item"
+              >
+                <span
+                  className={`finding-severity ${finding.severity.toLowerCase()}`}
+                >
+                  {finding.severity}
                 </span>
-              </div>
 
-              <span className="scan-finding-arrow">
-                →
-              </span>
-            </div>
+                <div>
+                  <strong>{finding.title}</strong>
+                  <span>{finding.status}</span>
+                </div>
+
+                <span className="scan-finding-arrow">→</span>
+              </Link>
+            ))}
           </div>
         )}
       </section>

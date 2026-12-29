@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -6,63 +7,52 @@ import {
 } from "lucide-react";
 
 import Card from "./Card";
+import type { DashboardActionItem } from "../../data/workspace";
 
-interface ActionItem {
-  id: number;
-  type: "critical" | "high" | "scan";
-  title: string;
-  description: string;
-  action: string;
-}
-
-const actionItems: ActionItem[] = [];
-
-function ActionIcon({ type }: { type: ActionItem["type"] }) {
-  if (type === "critical") {
+function ActionIcon({ kind }: { kind: DashboardActionItem["kind"] }) {
+  if (kind === "critical") {
     return <CircleAlert size={18} />;
   }
-
-  if (type === "high") {
+  if (kind === "high") {
     return <AlertTriangle size={18} />;
   }
-
   return <ScanLine size={18} />;
 }
 
-export default function ActionRequired() {
+export default function ActionRequired({
+  items = [],
+}: {
+  items?: DashboardActionItem[];
+}) {
+  const navigate = useNavigate();
+
   return (
     <Card className="action-required">
       <div className="section-header">
         <div>
           <h2>Action Required</h2>
-
-          <p>
-            Items that may require your attention.
-          </p>
+          <p>Items that may require your attention.</p>
         </div>
       </div>
 
       <div className="action-list">
-        {actionItems.length === 0 ? (
+        {items.length === 0 ? (
           <p>No items require attention.</p>
         ) : (
-          actionItems.map((item) => (
+          items.map((item) => (
             <button
-              key={item.id}
-              className={`action-item action-${item.type}`}
+              key={`${item.kind}-${item.id}`}
+              type="button"
+              className={`action-item action-${item.kind}`}
+              onClick={() => navigate(item.route)}
             >
               <div className="action-icon">
-                <ActionIcon type={item.type} />
+                <ActionIcon kind={item.kind} />
               </div>
 
               <div className="action-content">
-                <span className="action-title">
-                  {item.title}
-                </span>
-
-                <span className="action-description">
-                  {item.description}
-                </span>
+                <span className="action-title">{item.title}</span>
+                <span className="action-description">{item.description}</span>
               </div>
 
               <div className="action-arrow">
@@ -73,7 +63,11 @@ export default function ActionRequired() {
         )}
       </div>
 
-      <button className="action-view-all">
+      <button
+        type="button"
+        className="action-view-all"
+        onClick={() => navigate("/findings")}
+      >
         View all findings
         <ArrowRight size={14} />
       </button>
