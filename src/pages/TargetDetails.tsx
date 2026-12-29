@@ -89,7 +89,7 @@ export default function TargetDetails() {
     }
     try {
       await invoke<boolean>("delete_target", { id: target.id });
-      navigate("/targets");
+      navigate("/projects");
     } catch (err) {
       setError(String(err));
     }
@@ -101,9 +101,9 @@ export default function TargetDetails() {
         <button
           className="back-button"
           type="button"
-          onClick={() => navigate("/targets")}
+          onClick={() => navigate("/projects")}
         >
-          ← Back to Targets
+          ← Back to Projects
         </button>
         <section className="card target-not-found">
           <h2>Loading target...</h2>
@@ -118,9 +118,9 @@ export default function TargetDetails() {
         <button
           className="back-button"
           type="button"
-          onClick={() => navigate("/targets")}
+          onClick={() => navigate("/projects")}
         >
-          ← Back to Targets
+          ← Back to Projects
         </button>
 
         <section className="card target-not-found">
@@ -129,9 +129,9 @@ export default function TargetDetails() {
           <button
             className="primary-button"
             type="button"
-            onClick={() => navigate("/targets")}
+            onClick={() => navigate("/projects")}
           >
-            Return to Targets
+            Return to Projects
           </button>
         </section>
       </div>
@@ -148,9 +148,9 @@ export default function TargetDetails() {
       <button
         className="back-button"
         type="button"
-        onClick={() => navigate("/targets")}
+        onClick={() => navigate("/projects")}
       >
-        ← Back to Targets
+        ← Back to Projects
       </button>
 
       <div className="page-header target-details-header">
@@ -330,9 +330,9 @@ export default function TargetDetails() {
           <button
             className="section-link"
             type="button"
-            onClick={() => navigate("/scans")}
+            onClick={() => navigate("/projects")}
           >
-            View all →
+            View projects →
           </button>
         </div>
 

@@ -69,9 +69,9 @@ export default function ActiveAssessments({
       <button
         type="button"
         className="assessment-view-all"
-        onClick={() => navigate("/scans")}
+        onClick={() => navigate("/projects")}
       >
-        View all scans
+        View projects
         <ScanLine size={14} />
         <ArrowRight size={14} />
       </button>

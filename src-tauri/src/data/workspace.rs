@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::nvd_sync;
 
+fn default_app_type() -> String {
+    "web_app".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectRecord {
     #[serde(default)]
@@ -14,6 +18,10 @@ pub struct ProjectRecord {
     pub description: String,
     #[serde(default = "default_active")]
     pub status: String,
+    #[serde(default = "default_app_type")]
+    pub app_type: String,
+    #[serde(default)]
+    pub source_value: String,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -102,8 +110,10 @@ fn map_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
         name: row.get(1)?,
         description: row.get(2)?,
         status: row.get(3)?,
-        created_at: row.get(4)?,
-        updated_at: row.get(5)?,
+        app_type: row.get(4)?,
+        source_value: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -144,7 +154,7 @@ fn map_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRecord> {
 pub fn list_projects(conn: &Connection) -> Result<Vec<ProjectRecord>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, description, status, created_at, updated_at
+            "SELECT id, name, description, status, app_type, source_value, created_at, updated_at
              FROM projects
              ORDER BY updated_at DESC, id DESC",
         )
@@ -160,7 +170,7 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<ProjectRecord>, String> {
 
 pub fn get_project(conn: &Connection, id: i64) -> Result<Option<ProjectRecord>, String> {
     conn.query_row(
-        "SELECT id, name, description, status, created_at, updated_at
+        "SELECT id, name, description, status, app_type, source_value, created_at, updated_at
          FROM projects
          WHERE id = ?1",
         [id],
@@ -181,15 +191,20 @@ pub fn save_project(conn: &Connection, input: &ProjectRecord) -> Result<ProjectR
         s @ ("Active" | "Paused" | "Completed") => s,
         _ => "Active",
     };
+    let app_type = match input.app_type.trim() {
+        t @ ("web_app" | "github_repo" | "local_path") => t,
+        _ => "web_app",
+    };
+    let source_value = input.source_value.trim();
     let now = now_utc();
 
     let id = if input.id > 0 {
         let updated = conn
             .execute(
                 "UPDATE projects
-                 SET name = ?1, description = ?2, status = ?3, updated_at = ?4
-                 WHERE id = ?5",
-                params![name, description, status, now, input.id],
+                 SET name = ?1, description = ?2, status = ?3, app_type = ?4, source_value = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![name, description, status, app_type, source_value, now, input.id],
             )
             .map_err(|e| format!("Failed to update project: {}", e))?;
         if updated == 0 {
@@ -198,9 +213,9 @@ pub fn save_project(conn: &Connection, input: &ProjectRecord) -> Result<ProjectR
         input.id
     } else {
         conn.execute(
-            "INSERT INTO projects (name, description, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![name, description, status, now, now],
+            "INSERT INTO projects (name, description, status, app_type, source_value, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![name, description, status, app_type, source_value, now, now],
         )
         .map_err(|e| format!("Failed to create project: {}", e))?;
         conn.last_insert_rowid()
@@ -619,12 +634,16 @@ mod tests {
                 name: "Alpha".to_string(),
                 description: "Desc".to_string(),
                 status: "Active".to_string(),
+                app_type: "github_repo".to_string(),
+                source_value: "https://github.com/org/alpha.git".to_string(),
                 created_at: String::new(),
                 updated_at: String::new(),
             },
         )
         .expect("create project");
         assert!(created.id > 0);
+        assert_eq!(created.app_type, "github_repo");
+        assert_eq!(created.source_value, "https://github.com/org/alpha.git");
         assert_eq!(list_projects(&conn).unwrap().len(), 1);
 
         let mut edited = created.clone();

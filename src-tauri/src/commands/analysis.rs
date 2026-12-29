@@ -2,7 +2,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::analysis::models::ProjectContext;
 use crate::analysis::static_scan::{self, StaticFindingCandidate};
@@ -43,11 +43,7 @@ pub async fn analyze_git_repo(
     url: String,
 ) -> Result<CodeAnalysisReport, String> {
     let validated_url = git::validate_git_url(&url)?;
-    let workspaces_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?
-        .join("workspaces");
+    let workspaces_dir = crate::commands::data::effective_workspace_dir(&app)?.join("workspaces");
     fs::create_dir_all(&workspaces_dir)
         .map_err(|e| format!("Failed to create workspaces dir: {}", e))?;
 

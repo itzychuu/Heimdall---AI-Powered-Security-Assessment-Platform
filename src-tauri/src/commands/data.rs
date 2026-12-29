@@ -19,7 +19,7 @@ fn default_ollama_url() -> String {
 }
 
 fn default_ollama_model() -> String {
-    "qwen3:4b-instruct".to_string()
+    String::new()
 }
 
 fn default_cloud_api_url() -> String {
@@ -42,6 +42,8 @@ pub struct AppSettings {
     pub cloud_api_key: String,
     #[serde(default)]
     pub cloud_model: String,
+    #[serde(default)]
+    pub workspace_dir: String,
 }
 
 impl Default for AppSettings {
@@ -54,6 +56,43 @@ impl Default for AppSettings {
             cloud_api_url: default_cloud_api_url(),
             cloud_api_key: String::new(),
             cloud_model: String::new(),
+            workspace_dir: String::new(),
+        }
+    }
+}
+
+pub fn effective_workspace_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let settings = load_settings(app).unwrap_or_default();
+    let dir = if settings.workspace_dir.trim().is_empty() {
+        app.path()
+            .app_data_dir()
+            .map_err(|e| format!("Failed to resolve app data dir: {}", e))?
+    } else {
+        PathBuf::from(settings.workspace_dir.trim())
+    };
+    fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "Failed to create workspace directory '{}': {}",
+            dir.display(),
+            e
+        )
+    })?;
+    Ok(dir)
+}
+
+fn sync_findings_snapshot(app: &AppHandle, conn: &rusqlite::Connection) {
+    let Ok(settings) = load_settings(app) else {
+        return;
+    };
+    if settings.workspace_dir.trim().is_empty() {
+        return;
+    }
+    let Ok(dir) = effective_workspace_dir(app) else {
+        return;
+    };
+    if let Ok(findings) = data::workspace::list_findings(conn) {
+        if let Ok(json) = serde_json::to_string_pretty(&findings) {
+            let _ = fs::write(dir.join("findings.json"), json);
         }
     }
 }
@@ -122,11 +161,7 @@ pub async fn save_settings(
         } else {
             settings.ollama_url.trim().to_string()
         },
-        ollama_model: if settings.ollama_model.trim().is_empty() {
-            default_ollama_model()
-        } else {
-            settings.ollama_model.trim().to_string()
-        },
+        ollama_model: settings.ollama_model.trim().to_string(),
         cloud_api_url: if settings.cloud_api_url.trim().is_empty() {
             default_cloud_api_url()
         } else {
@@ -134,6 +169,7 @@ pub async fn save_settings(
         },
         cloud_api_key: settings.cloud_api_key.trim().to_string(),
         cloud_model: settings.cloud_model.trim().to_string(),
+        workspace_dir: settings.workspace_dir.trim().to_string(),
     };
 
     let contents = serde_json::to_string_pretty(&sanitized).map_err(|error| {
@@ -199,8 +235,31 @@ pub async fn save_project(
     app: AppHandle,
     project: data::workspace::ProjectRecord,
 ) -> Result<data::workspace::ProjectRecord, String> {
+    let is_new = project.id == 0;
     let conn = data::get_connection(&app)?;
-    data::workspace::save_project(&conn, &project)
+    let saved = data::workspace::save_project(&conn, &project)?;
+
+    if is_new && !saved.source_value.is_empty() {
+        let target_type = if saved.app_type == "web_app" {
+            "Web Application"
+        } else {
+            "Host"
+        };
+        let _ = data::workspace::save_target(
+            &conn,
+            &data::workspace::TargetRecord {
+                id: String::new(),
+                name: saved.source_value.clone(),
+                target_type: target_type.to_string(),
+                project: saved.name.clone(),
+                status: "Active".to_string(),
+                last_scanned: "Never".to_string(),
+                created_at: String::new(),
+            },
+        );
+    }
+
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -268,13 +327,19 @@ pub async fn save_finding(
     finding: data::workspace::FindingRecord,
 ) -> Result<data::workspace::FindingRecord, String> {
     let conn = data::get_connection(&app)?;
-    data::workspace::save_finding(&conn, &finding)
+    let saved = data::workspace::save_finding(&conn, &finding)?;
+    sync_findings_snapshot(&app, &conn);
+    Ok(saved)
 }
 
 #[tauri::command]
 pub async fn delete_finding(app: AppHandle, id: String) -> Result<bool, String> {
     let conn = data::get_connection(&app)?;
-    data::workspace::delete_finding(&conn, &id)
+    let deleted = data::workspace::delete_finding(&conn, &id)?;
+    if deleted {
+        sync_findings_snapshot(&app, &conn);
+    }
+    Ok(deleted)
 }
 
 // --- Phase 3: CVE Finding & MITRE Mapping ---
@@ -471,11 +536,7 @@ pub async fn get_dashboard_summary(app: AppHandle) -> Result<DashboardSummary, S
 }
 
 fn reports_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?
-        .join("reports");
+    let dir = effective_workspace_dir(app)?.join("reports");
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create reports dir: {}", e))?;
     Ok(dir)
 }
@@ -499,6 +560,7 @@ pub async fn generate_report(
     }
     let fmt = match format.trim().to_ascii_lowercase().as_str() {
         "md" | "markdown" => "md",
+        "tex" | "latex" => "tex",
         _ => "html",
     };
     let scope_project = project
@@ -532,24 +594,31 @@ pub async fn generate_report(
     let created_at = data::reports::now_utc();
     let id = data::reports::new_report_id();
 
-    let content = if fmt == "md" {
-        data::reports::render_markdown(
+    let content = match fmt {
+        "md" => data::reports::render_markdown(
             trimmed_name,
             &scope_label,
             &created_at,
             targets_count,
             scans_count,
             &bundles,
-        )
-    } else {
-        data::reports::render_html(
+        ),
+        "tex" => data::reports::render_latex(
             trimmed_name,
             &scope_label,
             &created_at,
             targets_count,
             scans_count,
             &bundles,
-        )
+        ),
+        _ => data::reports::render_html(
+            trimmed_name,
+            &scope_label,
+            &created_at,
+            targets_count,
+            scans_count,
+            &bundles,
+        ),
     };
 
     let file_path = reports_dir(&app)?.join(format!("{}.{}", id, fmt));
@@ -656,4 +725,54 @@ pub async fn test_llm_connection(settings: AppSettings) -> Result<String, String
     let _reply = runtime.reason("Reply with OK").await?;
     let elapsed_ms = start.elapsed().as_millis();
     Ok(format!("Connected to '{}' ({} ms).", runtime.model(), elapsed_ms))
+}
+
+#[tauri::command]
+pub async fn get_default_workspace_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn open_workspace_dir(app: AppHandle) -> Result<(), String> {
+    let dir = effective_workspace_dir(&app)?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("Failed to open workspace directory: {}", e))
+}
+
+#[tauri::command]
+pub async fn pick_workspace_folder() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let selected = tauri::async_runtime::spawn_blocking(|| {
+            let script = "Add-Type -AssemblyName System.Windows.Forms; \
+                          $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                          $d.Description = 'Select Heimdall Workspace Folder (Reports & Findings)'; \
+                          if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }";
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .output()
+                .map_err(|e| format!("Failed to open folder picker: {}", e))?;
+            if !output.status.success() {
+                return Err("Folder picker returned an error.".to_string());
+            }
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        })
+        .await
+        .map_err(|e| format!("Folder picker task failed: {}", e))??;
+        Ok(selected)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Native folder picker is only supported on Windows; enter the path manually.".to_string())
+    }
 }

@@ -1,4 +1,4 @@
-use super::cloud_llm::CloudLlmClient;
+pub use super::cloud_llm::{CloudLlmClient, ImageAttachment};
 use super::ollama::OllamaClient;
 
 #[derive(Debug, Clone)]
@@ -60,19 +60,38 @@ impl AgentRuntime {
             } else {
                 ollama_url.trim()
             };
-            let model = if ollama_model.trim().is_empty() {
-                "qwen3:4b-instruct"
-            } else {
-                ollama_model.trim()
-            };
+            let model = ollama_model.trim();
+            if model.is_empty() {
+                return Err(
+                    "No local model selected. Detect and choose a model in Settings → AI Assistant."
+                        .to_string(),
+                );
+            }
             Ok(Self::new(url, model))
         }
     }
 
     pub async fn reason(&self, prompt: &str) -> Result<String, String> {
+        self.reason_with_images(prompt, &[], true).await
+    }
+
+    pub async fn reason_with_images(
+        &self,
+        prompt: &str,
+        images: &[ImageAttachment],
+        json_mode: bool,
+    ) -> Result<String, String> {
         match &self.backend {
-            LlmBackend::Ollama(client) => client.generate(&self.model, prompt).await,
-            LlmBackend::Cloud(client) => client.generate(&self.model, prompt).await,
+            LlmBackend::Ollama(client) => {
+                let raw_images: Vec<String> = images
+                    .iter()
+                    .map(|img| img.base64_data.clone())
+                    .collect();
+                client
+                    .generate_with_options(&self.model, prompt, &raw_images, json_mode)
+                    .await
+            }
+            LlmBackend::Cloud(client) => client.generate_with_images(&self.model, prompt, images).await,
         }
     }
 
@@ -87,8 +106,8 @@ mod tests {
 
     #[test]
     fn test_runtime_from_config_validation() {
-        let local = AgentRuntime::from_config("local", "", "", "", "", "").unwrap();
-        assert_eq!(local.model(), "qwen3:4b-instruct");
+        let missing_local_model = AgentRuntime::from_config("local", "", "", "", "", "");
+        assert!(missing_local_model.is_err());
 
         let custom_local =
             AgentRuntime::from_config("local", "http://localhost:11434", "llama3.2", "", "", "")

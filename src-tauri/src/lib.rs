@@ -41,11 +41,13 @@ pub fn run() {
             commands::tools::discover_tool,
             commands::tools::run_security_tool,
             commands::scans::start_scan,
+            commands::scans::run_parallel_scan,
             commands::scans::get_scan,
             commands::scans::list_scans,
             commands::scans::delete_scan,
             commands::agent::agent_reason,
             commands::agent::agent_execute,
+            commands::agent::save_generated_script,
             commands::agent::run_assessment_loop,
             commands::agent::propose_verification_checks,
             commands::agent::run_verification_check,
@@ -81,7 +83,10 @@ pub fn run() {
             commands::data::save_custom_tool,
             commands::data::delete_custom_tool,
             commands::data::list_local_models,
-            commands::data::test_llm_connection
+            commands::data::test_llm_connection,
+            commands::data::get_default_workspace_dir,
+            commands::data::open_workspace_dir,
+            commands::data::pick_workspace_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

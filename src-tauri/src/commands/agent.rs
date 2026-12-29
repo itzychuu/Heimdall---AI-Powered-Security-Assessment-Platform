@@ -12,7 +12,7 @@ use crate::agent::models::{
     AssessmentTargetType,
 };
 use crate::agent::planner;
-use crate::agent::runtime::AgentRuntime;
+use crate::agent::runtime::{AgentRuntime, ImageAttachment};
 
 use crate::scans::models::{
     ScanConfig,
@@ -28,7 +28,12 @@ use crate::tools::action::ToolAction;
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentReasonRequest {
     pub prompt: String,
+    #[serde(default)]
     pub target: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,13 +114,11 @@ pub async fn agent_reason(
         );
     }
 
-    let target = request.target.trim();
-
-    if target.is_empty() {
-        return Err(
-            "Assessment target cannot be empty.".to_string()
-        );
-    }
+    let mode = match request.mode.trim().to_ascii_lowercase().as_str() {
+        "script" => "script",
+        "analyze_image" | "image" => "analyze_image",
+        _ => "assess",
+    };
 
     let settings = crate::commands::data::load_settings(&app)?;
     let runtime = AgentRuntime::from_config(
@@ -126,6 +129,60 @@ pub async fn agent_reason(
         &settings.cloud_api_key,
         &settings.cloud_model,
     )?;
+
+    if mode == "script" {
+        let script_prompt = format!(
+            "You are Heimdall's security engineering assistant. Generate a clean, safe, \
+             well-commented script for authorized security testing based on the request below. \
+             Output the script inside a single fenced code block with its language tag.\n\n\
+             Request:\n{}\n{}",
+            prompt,
+            if request.target.trim().is_empty() {
+                String::new()
+            } else {
+                format!("Optional target context: {}", request.target.trim())
+            }
+        );
+        let response = runtime
+            .reason_with_images(&script_prompt, &[], false)
+            .await?;
+        return Ok(AgentReasonResponse {
+            model: runtime.model().to_string(),
+            response,
+            plan: None,
+            action_arguments: Vec::new(),
+            actions: Vec::new(),
+        });
+    }
+
+    if mode == "analyze_image" {
+        if request.images.is_empty() {
+            return Err("Attach at least one image to analyze.".to_string());
+        }
+        let image_prompt = format!(
+            "You are Heimdall's security analyst. Inspect the attached image(s) carefully \
+             (screenshots, terminal output, error messages, architecture diagrams) and answer:\n\n{}",
+            prompt
+        );
+        let response = runtime
+            .reason_with_images(&image_prompt, &request.images, false)
+            .await?;
+        return Ok(AgentReasonResponse {
+            model: runtime.model().to_string(),
+            response,
+            plan: None,
+            action_arguments: Vec::new(),
+            actions: Vec::new(),
+        });
+    }
+
+    let target = request.target.trim();
+
+    if target.is_empty() {
+        return Err(
+            "Assessment target cannot be empty.".to_string()
+        );
+    }
 
     let context =
         AgentContext::discover_installed_tools();
@@ -169,6 +226,34 @@ pub async fn agent_reason(
         action_arguments,
         actions,
     })
+}
+
+#[tauri::command]
+pub async fn save_generated_script(
+    app: tauri::AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    if content.trim().is_empty() {
+        return Err("Script content cannot be empty.".to_string());
+    }
+    let clean_name: String = std::path::Path::new(filename.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("heimdall_script.py")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    if clean_name.is_empty() || clean_name == "." || clean_name == ".." {
+        return Err("Invalid script filename.".to_string());
+    }
+    let scripts_dir = crate::commands::data::effective_workspace_dir(&app)?.join("scripts");
+    std::fs::create_dir_all(&scripts_dir)
+        .map_err(|e| format!("Failed to create scripts directory: {}", e))?;
+    let path = scripts_dir.join(&clean_name);
+    std::fs::write(&path, content)
+        .map_err(|e| format!("Failed to save script '{}': {}", path.display(), e))?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 #[tauri::command]

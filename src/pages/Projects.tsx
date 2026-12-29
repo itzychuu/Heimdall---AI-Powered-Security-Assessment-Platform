@@ -7,9 +7,16 @@ import {
   formatShortDate,
   type BackendScanResult,
   type FindingRecord,
+  type ProjectAppType,
   type ProjectRecord,
   type TargetRecord,
 } from "../data/workspace";
+
+const APP_TYPE_LABELS: Record<ProjectAppType, string> = {
+  web_app: "Web App (URL)",
+  github_repo: "GitHub Repo (URL)",
+  local_path: "Local Codebase (Path)",
+};
 
 const PAGE_SIZE = 10;
 
@@ -23,10 +30,21 @@ function CreateProjectModal({
   onCreated,
 }: CreateProjectModalProps) {
   const [name, setName] = useState("");
+  const [appType, setAppType] = useState<ProjectAppType>("web_app");
+  const [sourceValue, setSourceValue] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<ProjectStatus>("Active");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  async function handleBrowseFolder() {
+    try {
+      const picked = await invoke<string | null>("pick_workspace_folder");
+      if (picked) setSourceValue(picked);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -45,6 +63,8 @@ function CreateProjectModal({
           name: trimmedName,
           description: description.trim(),
           status,
+          app_type: appType,
+          source_value: sourceValue.trim(),
         },
       });
       onCreated(saved);
@@ -105,6 +125,60 @@ function CreateProjectModal({
                 autoFocus
                 disabled={saving}
               />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="project-app-type">Application Type</label>
+              <select
+                id="project-app-type"
+                value={appType}
+                onChange={(event) => {
+                  setAppType(event.target.value as ProjectAppType);
+                  setSourceValue("");
+                }}
+                disabled={saving}
+              >
+                <option value="web_app">Web App (URL)</option>
+                <option value="github_repo">GitHub Repo (URL)</option>
+                <option value="local_path">Local Codebase (Path)</option>
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="project-source-value">
+                {appType === "web_app"
+                  ? "Application URL"
+                  : appType === "github_repo"
+                    ? "GitHub Repository URL"
+                    : "Local Repository Path"}
+              </label>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <input
+                  id="project-source-value"
+                  type="text"
+                  value={sourceValue}
+                  onChange={(event) => setSourceValue(event.target.value)}
+                  placeholder={
+                    appType === "web_app"
+                      ? "https://example.com"
+                      : appType === "github_repo"
+                        ? "https://github.com/org/repo.git"
+                        : "D:\\path\\to\\repo"
+                  }
+                  disabled={saving}
+                  style={{ flex: 1 }}
+                />
+                {appType === "local_path" && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={handleBrowseFolder}
+                    disabled={saving}
+                  >
+                    Browse
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="form-field">
@@ -346,7 +420,9 @@ export default function Projects() {
                         <div>
                           <div className="project-name">{project.name}</div>
                           <div className="project-description">
-                            {project.description || "No description"}
+                            {APP_TYPE_LABELS[project.app_type] ?? "Web App"}
+                            {project.source_value ? ` · ${project.source_value}` : ""}
+                            {project.description ? ` — ${project.description}` : ""}
                           </div>
                         </div>
                       </div>

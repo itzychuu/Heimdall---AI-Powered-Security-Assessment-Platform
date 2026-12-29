@@ -65,22 +65,38 @@ fn collect_files(
     current: &Path,
     files: &mut Vec<ProjectFile>,
 ) -> Result<(), String> {
-    let entries = fs::read_dir(current)
-        .map_err(|error| {
-            format!(
-                "Failed to read directory '{}': {}",
+    let entries = match fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(error) => {
+            // Skip unreadable subdirectories (e.g., locked cache/ACL folders on Windows).
+            if current == root {
+                return Err(format!(
+                    "Failed to read directory '{}': {}",
+                    current.display(),
+                    error
+                ));
+            }
+            eprintln!(
+                "analysis::project: skipping unreadable directory '{}': {}",
                 current.display(),
                 error
-            )
-        })?;
+            );
+            return Ok(());
+        }
+    };
 
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!(
-                "Failed to read directory entry: {}",
-                error
-            )
-        })?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                eprintln!(
+                    "analysis::project: skipping unreadable entry in '{}': {}",
+                    current.display(),
+                    error
+                );
+                continue;
+            }
+        };
 
         let path = entry.path();
 
@@ -89,12 +105,7 @@ fn collect_files(
         }
 
         if path.is_dir() {
-            collect_files(
-                root,
-                &path,
-                files,
-            )?;
-
+            collect_files(root, &path, files)?;
             continue;
         }
 
@@ -102,14 +113,17 @@ fn collect_files(
             continue;
         }
 
-        let metadata = fs::metadata(&path)
-            .map_err(|error| {
-                format!(
-                    "Failed to read metadata for '{}': {}",
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                eprintln!(
+                    "analysis::project: skipping unreadable metadata for '{}': {}",
                     path.display(),
                     error
-                )
-            })?;
+                );
+                continue;
+            }
+        };
 
         let relative_path = path
             .strip_prefix(root)
@@ -152,6 +166,13 @@ fn should_ignore(path: &Path) -> bool {
         ".nuxt",
         "coverage",
         "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".venv",
+        "venv",
+        ".tox",
+        ".cache",
     ];
 
     path.file_name()
@@ -375,6 +396,9 @@ mod tests {
                 Path::new("target")
             )
         );
+
+        assert!(should_ignore(Path::new(".pytest_cache")));
+        assert!(should_ignore(Path::new(".venv")));
 
         assert!(
             !should_ignore(

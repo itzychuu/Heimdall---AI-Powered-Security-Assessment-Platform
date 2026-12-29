@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'Active',
+    app_type TEXT NOT NULL DEFAULT 'web_app',
+    source_value TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -150,6 +152,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
 
     ensure_column(conn, "findings", "cve_ids", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "findings", "cwe_ids", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "projects", "app_type", "TEXT NOT NULL DEFAULT 'web_app'")?;
+    ensure_column(conn, "projects", "source_value", "TEXT NOT NULL DEFAULT ''")?;
 
     Ok(())
 }

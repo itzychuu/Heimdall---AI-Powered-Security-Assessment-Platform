@@ -226,7 +226,7 @@ export default function ScanDetails() {
     }
     try {
       await invoke<boolean>("delete_scan", { scanId: backendScan.scan_id });
-      navigate("/scans");
+      navigate("/projects");
     } catch (error) {
       setLoadError(String(error));
     }
@@ -284,8 +284,8 @@ export default function ScanDetails() {
   if (isLoading) {
     return (
       <div className="page scan-details-page">
-        <Link to="/scans" className="back-link">
-          ← Back to Scans
+        <Link to="/projects" className="back-link">
+          ← Back to Projects
         </Link>
 
         <div className="card not-found-card">
@@ -302,8 +302,8 @@ export default function ScanDetails() {
   if (!scan || !backendScan) {
     return (
       <div className="page scan-details-page">
-        <Link to="/scans" className="back-link">
-          ← Back to Scans
+        <Link to="/projects" className="back-link">
+          ← Back to Projects
         </Link>
 
         <div className="card not-found-card">
@@ -315,10 +315,10 @@ export default function ScanDetails() {
           </p>
 
           <Link
-            to="/scans"
+            to="/projects"
             className="secondary-button"
           >
-            Return to Scans
+            Return to Projects
           </Link>
         </div>
       </div>
@@ -341,8 +341,8 @@ export default function ScanDetails() {
 
   return (
     <div className="page scan-details-page">
-      <Link to="/scans" className="back-link">
-        ← Back to Scans
+      <Link to="/projects" className="back-link">
+        ← Back to Projects
       </Link>
 
       {/* =====================================================

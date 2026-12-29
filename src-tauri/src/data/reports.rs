@@ -113,6 +113,143 @@ pub fn build_report_bundles(
     Ok(bundles)
 }
 
+pub fn escape_latex(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str(r"\textbackslash{}"),
+            '&' => out.push_str(r"\&"),
+            '%' => out.push_str(r"\%"),
+            '$' => out.push_str(r"\$"),
+            '#' => out.push_str(r"\#"),
+            '_' => out.push_str(r"\_"),
+            '{' => out.push_str(r"\{"),
+            '}' => out.push_str(r"\}"),
+            '~' => out.push_str(r"\textasciitilde{}"),
+            '^' => out.push_str(r"\textasciicircum{}"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn render_latex(
+    title: &str,
+    project: &str,
+    generated_at: &str,
+    targets_count: usize,
+    scans_count: usize,
+    bundles: &[ReportFindingBundle],
+) -> String {
+    let (sev, kev_count) = count_severities(bundles);
+    let mut tex = String::new();
+
+    tex.push_str(
+        "\\documentclass[11pt,a4paper]{article}\n\
+         \\usepackage[margin=1in]{geometry}\n\
+         \\usepackage[T1]{fontenc}\n\
+         \\usepackage[utf8]{inputenc}\n\
+         \\usepackage{booktabs}\n\
+         \\usepackage{listings}\n\
+         \\usepackage{hyperref}\n\
+         \\lstset{basicstyle=\\ttfamily\\small,breaklines=true,frame=single}\n\
+         \\begin{document}\n",
+    );
+    let _ = writeln!(tex, "\\title{{{}}}", escape_latex(title));
+    let _ = writeln!(tex, "\\author{{Heimdall Security Assessment Platform}}");
+    let _ = writeln!(tex, "\\date{{{}}}", escape_latex(generated_at));
+    tex.push_str("\\maketitle\n\n");
+
+    tex.push_str("\\section*{Executive Summary}\n");
+    tex.push_str("\\begin{tabular}{ll}\n\\toprule\n");
+    let _ = writeln!(tex, "Scope & {} \\\\", escape_latex(project));
+    let _ = writeln!(tex, "Targets & {} \\\\", targets_count);
+    let _ = writeln!(tex, "Scans & {} \\\\", scans_count);
+    let _ = writeln!(tex, "Total Findings & {} \\\\", bundles.len());
+    let _ = writeln!(tex, "Critical / High / Medium / Low / Info & {} / {} / {} / {} / {} \\\\", sev[0], sev[1], sev[2], sev[3], sev[4]);
+    let _ = writeln!(tex, "CISA KEV Matches & {} \\\\", kev_count);
+    tex.push_str("\\bottomrule\n\\end{tabular}\n\n");
+
+    tex.push_str("\\section{Findings}\n");
+    if bundles.is_empty() {
+        tex.push_str("No findings were recorded for this scope.\n");
+    } else {
+        for bundle in bundles {
+            let f = &bundle.finding;
+            let _ = writeln!(tex, "\\subsection{{{} [{}]}}", escape_latex(&f.title), escape_latex(&f.severity));
+            tex.push_str("\\begin{itemize}\n");
+            let _ = writeln!(tex, "\\item \\textbf{{Status:}} {}", escape_latex(&f.status));
+            if !f.target.is_empty() {
+                let _ = writeln!(tex, "\\item \\textbf{{Target:}} \\texttt{{{}}}", escape_latex(&f.target));
+            }
+            if !f.cve_ids.is_empty() {
+                let _ = writeln!(tex, "\\item \\textbf{{CVEs:}} {}", escape_latex(&f.cve_ids));
+            }
+            if !f.cwe_ids.is_empty() {
+                let _ = writeln!(tex, "\\item \\textbf{{CWEs:}} {}", escape_latex(&f.cwe_ids));
+            }
+            tex.push_str("\\end{itemize}\n");
+
+            if !f.description.is_empty() {
+                let _ = writeln!(tex, "\\textbf{{Description:}} {}\n", escape_latex(&f.description));
+            }
+            if !f.evidence.is_empty() {
+                // Keep lstlisting safe if evidence itself contains \end{lstlisting}.
+                let safe_ev = f.evidence.replace("\\end{lstlisting}", "\\end {lstlisting}");
+                tex.push_str("\\textbf{Evidence:}\n\\begin{lstlisting}\n");
+                tex.push_str(&safe_ev);
+                tex.push_str("\n\\end{lstlisting}\n");
+            }
+            if !f.impact.is_empty() {
+                let _ = writeln!(tex, "\\textbf{{Impact:}} {}\n", escape_latex(&f.impact));
+            }
+            if !f.remediation.is_empty() {
+                let _ = writeln!(tex, "\\textbf{{Remediation:}} {}\n", escape_latex(&f.remediation));
+            }
+
+            for m in &bundle.mappings {
+                if !m.cve_id.is_empty() {
+                    let score = m.cvss_score.map(|s| format!("{:.1}", s)).unwrap_or_else(|| "N/A".to_string());
+                    let kev_tag = if m.kev.is_some() { " (CISA KEV)" } else { "" };
+                    let _ = writeln!(
+                        tex,
+                        "\\paragraph{{Threat Intel: {} (CVSS {}){}}}\n",
+                        escape_latex(&m.cve_id),
+                        score,
+                        kev_tag
+                    );
+                }
+                if !m.techniques.is_empty() {
+                    tex.push_str("\\begin{itemize}\n");
+                    for tech in &m.techniques {
+                        let _ = writeln!(
+                            tex,
+                            "\\item \\textbf{{{} — {}}} ({})",
+                            escape_latex(&tech.technique_id),
+                            escape_latex(&tech.name),
+                            escape_latex(&tech.tactic)
+                        );
+                        for mit in &tech.mitigations {
+                            let _ = writeln!(
+                                tex,
+                                " --- \\textit{{Mitigation {} ({}):}} {}",
+                                escape_latex(&mit.mitigation_id),
+                                escape_latex(&mit.name),
+                                escape_latex(&mit.description)
+                            );
+                        }
+                    }
+                    tex.push_str("\\end{itemize}\n");
+                }
+            }
+        }
+    }
+
+    tex.push_str("\\end{document}\n");
+    tex
+}
+
 pub fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -595,6 +732,20 @@ mod tests {
         assert!(html.contains("CVE-2024-1000"));
         assert!(html.contains("CISA KEV"));
         assert!(html.contains("M1050"));
+    }
+
+    #[test]
+    fn test_escape_latex_and_render_latex() {
+        assert_eq!(escape_latex(r"a&b%c$d#e_f{g}h~i^j\k"), r"a\&b\%c\$d\#e\_f\{g\}h\textasciitilde{}i\textasciicircum{}j\textbackslash{}k");
+        let bundles = vec![sample_bundle()];
+        let tex = render_latex("Report_1 & More", "Demo", "2026-12-29", 1, 2, &bundles);
+        assert!(tex.contains("\\documentclass"));
+        assert!(tex.contains(r"Report\_1 \& More"));
+        assert!(tex.contains("CVE-2024-1000"));
+        assert!(tex.contains("CISA KEV"));
+        assert!(tex.contains("T1189"));
+        assert!(tex.contains("M1050"));
+        assert!(tex.contains("\\end{document}"));
     }
 
     #[test]

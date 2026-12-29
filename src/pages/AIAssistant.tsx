@@ -1,19 +1,26 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Bot,
   BrainCircuit,
   ChevronRight,
+  Copy,
   Crosshair,
+  ImagePlus,
   Play,
+  Save,
   Send,
   ShieldCheck,
   Sparkles,
   Terminal,
+  X,
 } from "lucide-react";
 
 import { invoke } from "@tauri-apps/api/core";
 
+import type { BatchScanSummary, ImageAttachment } from "../data/workspace";
 import "../styles/ai-assistant.css";
+
+type AssistantMode = "assess" | "script" | "analyze_image";
 
 interface AgentActionInput {
   name: string;
@@ -84,6 +91,7 @@ const suggestions = [
 ];
 
 export default function AIAssistant() {
+  const [mode, setMode] = useState<AssistantMode>("assess");
   const [target, setTarget] = useState("");
   const [message, setMessage] = useState("");
   const [response, setResponse] = useState("");
@@ -93,6 +101,12 @@ export default function AIAssistant() {
     useState<string[][]>([]);
   const [actions, setActions] =
     useState<ToolAction[]>([]);
+  const [images, setImages] = useState<
+    Array<ImageAttachment & { name: string; preview: string }>
+  >([]);
+  const [savedScriptPath, setSavedScriptPath] = useState("");
+  const [batchResult, setBatchResult] = useState<BatchScanSummary | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -100,6 +114,91 @@ export default function AIAssistant() {
   const [error, setError] = useState("");
   const [executionResult, setExecutionResult] =
     useState<ScanResult | null>(null);
+
+  function extractScriptBlock(text: string): { code: string; ext: string } {
+    const match = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/);
+    if (!match) return { code: text, ext: "txt" };
+    const lang = (match[1] || "").toLowerCase();
+    const extMap: Record<string, string> = {
+      python: "py",
+      py: "py",
+      bash: "sh",
+      sh: "sh",
+      powershell: "ps1",
+      ps1: "ps1",
+      javascript: "js",
+      js: "js",
+      yaml: "yaml",
+      yml: "yaml",
+    };
+    return { code: match[2].trim(), ext: extMap[lang] ?? "txt" };
+  }
+
+  function handlePickImages(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    for (const file of files) {
+      if (file.size > 5 * 1024 * 1024) {
+        setError(`Image "${file.name}" exceeds the 5 MB limit.`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result ?? "");
+        const comma = dataUrl.indexOf(",");
+        if (comma === -1) return;
+        setImages((prev) => [
+          ...prev,
+          {
+            name: file.name,
+            mime_type: file.type || "image/png",
+            base64_data: dataUrl.slice(comma + 1),
+            preview: dataUrl,
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+
+  async function handleSaveScript() {
+    const { code, ext } = extractScriptBlock(response);
+    const filename = `heimdall_script_${Date.now()}.${ext}`;
+    setError("");
+    try {
+      const path = await invoke<string>("save_generated_script", {
+        filename,
+        content: code,
+      });
+      setSavedScriptPath(path);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleRunAllParallel() {
+    const trimmedTarget = target.trim() || actions[0]?.target?.trim() || "";
+    const toolIds = actions.map((a) => a.tool_id);
+    if (!trimmedTarget || toolIds.length === 0) return;
+    setExecuting(true);
+    setError("");
+    setBatchResult(null);
+    try {
+      const summary = await invoke<BatchScanSummary>("run_parallel_scan", {
+        request: {
+          target: trimmedTarget,
+          project: "AI Assistant",
+          tool_ids: toolIds,
+          max_concurrency: 3,
+        },
+      });
+      setBatchResult(summary);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setExecuting(false);
+    }
+  }
 
   async function handleSubmit(
     event: React.FormEvent<HTMLFormElement>,
@@ -109,7 +208,14 @@ export default function AIAssistant() {
     const prompt = message.trim();
     const trimmedTarget = target.trim();
 
-    if (!prompt || !trimmedTarget || loading || executing) {
+    if (!prompt || loading || executing) {
+      return;
+    }
+    if (mode === "assess" && !trimmedTarget) {
+      return;
+    }
+    if (mode === "analyze_image" && images.length === 0) {
+      setError("Attach at least one image to analyze.");
       return;
     }
 
@@ -121,6 +227,8 @@ export default function AIAssistant() {
     setActionArguments([]);
     setActions([]);
     setExecutionResult(null);
+    setSavedScriptPath("");
+    setBatchResult(null);
 
     try {
       const result = await invoke<AgentReasonResponse>(
@@ -129,6 +237,14 @@ export default function AIAssistant() {
           request: {
             prompt,
             target: trimmedTarget,
+            mode,
+            images:
+              mode === "analyze_image"
+                ? images.map(({ mime_type, base64_data }) => ({
+                    mime_type,
+                    base64_data,
+                  }))
+                : [],
           },
         },
       );
@@ -202,8 +318,32 @@ export default function AIAssistant() {
           <h1>AI Assistant</h1>
 
           <p>
-            Heimdall security intelligence.
+            Run tool-based tests, generate manual scripts, or analyze screenshots.
           </p>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px" }}>
+          {(
+            [
+              ["assess", "Tool Test"],
+              ["script", "Generate Script"],
+              ["analyze_image", "Analyze Image"],
+            ] as Array<[AssistantMode, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={
+                mode === id ? "primary-button" : "secondary-button"
+              }
+              onClick={() => {
+                setMode(id);
+                setError("");
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -272,13 +412,65 @@ export default function AIAssistant() {
               {response}
             </pre>
 
+            {mode === "script" && (
+              <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "10px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigator.clipboard?.writeText(extractScriptBlock(response).code)}
+                >
+                  <Copy size={14} /> Copy Script
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleSaveScript}
+                >
+                  <Save size={14} /> Save to Workspace
+                </button>
+                {savedScriptPath && (
+                  <span style={{ color: "#34d399", fontSize: "12px" }}>
+                    Saved: {savedScriptPath}
+                  </span>
+                )}
+              </div>
+            )}
+
             {/* Assessment plan */}
             {plan && (
               <div className="ai-plan">
 
-                <h3>
-                  Proposed Assessment Plan
-                </h3>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+                  <h3>
+                    Proposed Assessment Plan
+                  </h3>
+                  {actions.length > 1 && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={handleRunAllParallel}
+                      disabled={executing || loading}
+                    >
+                      <Play size={14} /> Run All in Parallel
+                    </button>
+                  )}
+                </div>
+
+                {batchResult && (
+                  <div className="cve-chip-row" style={{ margin: "8px 0" }}>
+                    <span className="cve-chip">
+                      Completed: {batchResult.results.length} tools
+                    </span>
+                    <span className="cve-chip">
+                      CVEs: {batchResult.extracted_cve_ids.length}
+                    </span>
+                    {batchResult.kev_matches.length > 0 && (
+                      <span className="cve-chip cve-chip-kev">
+                        KEV: {batchResult.kev_matches.join(", ")}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <p>
                   <strong>
@@ -574,27 +766,72 @@ export default function AIAssistant() {
           className="ai-form"
           onSubmit={handleSubmit}
         >
-          <div className="ai-input-container ai-target-container">
-            <div className="ai-input-icon">
-              <Crosshair size={18} />
-            </div>
+          {mode === "assess" && (
+            <div className="ai-input-container ai-target-container">
+              <div className="ai-input-icon">
+                <Crosshair size={18} />
+              </div>
 
-            <input
-              type="text"
-              value={target}
-              onChange={(event) =>
-                setTarget(
-                  event.target.value,
-                )
-              }
-              placeholder="Target (e.g. 127.0.0.1 or https://example.com)"
-              aria-label="Assessment target"
-              disabled={
-                loading ||
-                executing
-              }
-            />
-          </div>
+              <input
+                type="text"
+                value={target}
+                onChange={(event) =>
+                  setTarget(
+                    event.target.value,
+                  )
+                }
+                placeholder="Target (e.g. 127.0.0.1 or https://example.com)"
+                aria-label="Assessment target"
+                disabled={
+                  loading ||
+                  executing
+                }
+              />
+            </div>
+          )}
+
+          {mode === "analyze_image" && (
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                style={{ display: "none" }}
+                onChange={handlePickImages}
+              />
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loading}
+              >
+                <ImagePlus size={15} /> Attach Image
+              </button>
+              {images.map((img, idx) => (
+                <div
+                  key={`${img.name}-${idx}`}
+                  className="cve-chip"
+                  style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+                >
+                  <img
+                    src={img.preview}
+                    alt={img.name}
+                    style={{ width: 22, height: 22, objectFit: "cover", borderRadius: 3 }}
+                  />
+                  <span>{img.name}</span>
+                  <button
+                    type="button"
+                    style={{ background: "none", border: 0, color: "inherit", cursor: "pointer", padding: 0 }}
+                    aria-label={`Remove ${img.name}`}
+                    onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="ai-input-container">
             <div className="ai-input-icon">
@@ -609,7 +846,13 @@ export default function AIAssistant() {
                   event.target.value,
                 )
               }
-              placeholder="Ask Heimdall anything..."
+              placeholder={
+                mode === "script"
+                  ? "Describe the security script to generate (e.g. Python HTTP header checker)..."
+                  : mode === "analyze_image"
+                    ? "Ask about the attached screenshot(s)..."
+                    : "Ask Heimdall to run a tool assessment..."
+              }
               aria-label="Ask Heimdall anything"
               disabled={
                 loading ||
@@ -622,8 +865,9 @@ export default function AIAssistant() {
               className="ai-send-button"
               aria-label="Send message"
               disabled={
-                !target.trim() ||
                 !message.trim() ||
+                (mode === "assess" && !target.trim()) ||
+                (mode === "analyze_image" && images.length === 0) ||
                 loading ||
                 executing
               }

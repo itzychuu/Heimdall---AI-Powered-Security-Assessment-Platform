@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 
 import "./styles/scans.css";
 import "./styles/new-scan.css";
@@ -7,9 +7,7 @@ import AppShell from "./components/layout/AppShell";
 import Dashboard from "./pages/Dashboard";
 import Projects from "./pages/Projects";
 import ProjectDetails from "./pages/ProjectDetails";
-import Targets from "./pages/Targets";
 import TargetDetails from "./pages/TargetDetails";
-import Scans from "./pages/Scans";
 import NewScan from "./pages/NewScan";
 import ScanDetails from "./pages/ScanDetails";
 import Findings from "./pages/Findings";
@@ -31,12 +29,12 @@ function App() {
             path="/projects/:projectId"
             element={<ProjectDetails />}
           />
-          <Route path="/targets" element={<Targets />} />
+          <Route path="/targets" element={<Navigate to="/projects" replace />} />
           <Route
             path="/targets/:targetId"
             element={<TargetDetails />}
           />
-          <Route path="/scans" element={<Scans />} />
+          <Route path="/scans" element={<Navigate to="/projects" replace />} />
           <Route path="/scans/new" element={<NewScan />} />
           <Route
             path="/scans/:scanId"

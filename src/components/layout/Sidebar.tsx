@@ -1,8 +1,6 @@
 import {
   LayoutDashboard,
   FolderKanban,
-  Target,
-  ScanLine,
   ShieldAlert,
   Wrench,
   FileText,
@@ -22,16 +20,6 @@ const items = [
     icon: FolderKanban,
     label: "Projects",
     path: "/projects",
-  },
-  {
-    icon: Target,
-    label: "Targets",
-    path: "/targets",
-  },
-  {
-    icon: ScanLine,
-    label: "Scans",
-    path: "/scans",
   },
   {
     icon: ShieldAlert,

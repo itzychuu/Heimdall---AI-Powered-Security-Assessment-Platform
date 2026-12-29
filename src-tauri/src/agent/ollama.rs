@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -8,14 +10,6 @@ use serde_json::Value;
 #[derive(Debug, Clone)]
 pub struct OllamaClient {
     base_url: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OllamaRequest {
-    pub model: String,
-    pub prompt: String,
-    pub stream: bool,
-    pub format: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +87,77 @@ fn is_localhost_url(url: &str) -> bool {
     lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]")
 }
 
+fn scan_ollama_manifests_dir(manifests_root: &std::path::Path) -> Vec<LocalModelInfo> {
+    let mut results = Vec::new();
+    let Ok(registries) = fs::read_dir(manifests_root) else {
+        return results;
+    };
+    for reg in registries.flatten() {
+        let reg_path = reg.path();
+        if !reg_path.is_dir() {
+            continue;
+        }
+        let Ok(namespaces) = fs::read_dir(&reg_path) else {
+            continue;
+        };
+        for ns in namespaces.flatten() {
+            let ns_name = ns.file_name().to_string_lossy().to_string();
+            let ns_path = ns.path();
+            if !ns_path.is_dir() {
+                continue;
+            }
+            let Ok(models) = fs::read_dir(&ns_path) else {
+                continue;
+            };
+            for model in models.flatten() {
+                let model_name = model.file_name().to_string_lossy().to_string();
+                let model_path = model.path();
+                if !model_path.is_dir() {
+                    continue;
+                }
+                let Ok(tags) = fs::read_dir(&model_path) else {
+                    continue;
+                };
+                for tag in tags.flatten() {
+                    if !tag.path().is_file() {
+                        continue;
+                    }
+                    let tag_name = tag.file_name().to_string_lossy().to_string();
+                    let name = if ns_name == "library" {
+                        format!("{}:{}", model_name, tag_name)
+                    } else {
+                        format!("{}/{}:{}", ns_name, model_name, tag_name)
+                    };
+                    results.push(LocalModelInfo {
+                        name,
+                        size_bytes: None,
+                        modified_at: None,
+                    });
+                }
+            }
+        }
+    }
+    results
+}
+
+fn ollama_manifests_path() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("OLLAMA_MODELS") {
+        let path = PathBuf::from(custom).join("manifests");
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()?;
+    let path = PathBuf::from(home).join(".ollama").join("models").join("manifests");
+    if path.is_dir() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 impl OllamaClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
@@ -100,25 +165,36 @@ impl OllamaClient {
         }
     }
 
-    pub async fn generate(
+    pub async fn generate_with_options(
         &self,
         model: &str,
         prompt: &str,
+        images_base64: &[String],
+        json_mode: bool,
     ) -> Result<String, String> {
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| format!("Failed to initialize Ollama HTTP client: {}", e))?;
 
-        let request = OllamaRequest {
-            model: model.to_string(),
-            prompt: prompt.to_string(),
-            stream: false,
-            format: "json".to_string(),
-        };
+        let mut payload = serde_json::json!({
+            "model": model,
+            "prompt": prompt,
+            "stream": false
+        });
+        if json_mode {
+            payload["format"] = serde_json::Value::String("json".to_string());
+        }
+        if !images_base64.is_empty() {
+            payload["images"] = serde_json::json!(images_base64);
+        }
 
         let url = format!("{}/api/generate", self.base_url.trim_end_matches('/'));
 
         let response = client
             .post(url)
-            .json(&request)
+            .json(&payload)
             .send()
             .await
             .map_err(|error| format!("Failed to connect to Ollama: {}", error))?;
@@ -139,6 +215,16 @@ impl OllamaClient {
     }
 
     pub async fn list_models(&self) -> Result<Vec<LocalModelInfo>, String> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let mut push_unique = |items: Vec<LocalModelInfo>| {
+            for item in items {
+                if seen.insert(item.name.clone()) {
+                    found.push(item);
+                }
+            }
+        };
+
         let url = format!("{}/api/tags", self.base_url.trim_end_matches('/'));
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
@@ -148,45 +234,65 @@ impl OllamaClient {
 
         match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => {
-                let body = resp
-                    .json::<Value>()
-                    .await
-                    .map_err(|e| format!("Failed to parse Ollama /api/tags: {}", e))?;
-                return Ok(parse_tags_response(&body));
+                if let Ok(body) = resp.json::<Value>().await {
+                    push_unique(parse_tags_response(&body));
+                }
+                return Ok(found);
             }
-            Ok(resp) => {
-                if !is_localhost_url(&self.base_url) {
-                    return Err(format!(
-                        "Ollama /api/tags returned HTTP status {}.",
-                        resp.status()
-                    ));
+            Ok(resp) if !is_localhost_url(&self.base_url) => {
+                return Err(format!(
+                    "Ollama /api/tags returned HTTP status {}.",
+                    resp.status()
+                ));
+            }
+            Err(_) if !is_localhost_url(&self.base_url) => {
+                return Err(format!("Could not reach Ollama at '{}'.", self.base_url));
+            }
+            _ => {}
+        }
+
+        // Localhost fallbacks when server isn't running: `ollama list` CLI + disk manifest scan.
+        let disk_and_cli = tauri::async_runtime::spawn_blocking(|| {
+            let mut items = Vec::new();
+            if let Ok(output) = Command::new("ollama").arg("list").output() {
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    items.extend(parse_ollama_list_output(&stdout));
                 }
             }
-            Err(_) => {
-                if !is_localhost_url(&self.base_url) {
-                    return Err(format!(
-                        "Could not reach Ollama at '{}'.",
-                        self.base_url
-                    ));
+            if items.is_empty() {
+                if let Some(manifests) = ollama_manifests_path() {
+                    items.extend(scan_ollama_manifests_dir(&manifests));
+                }
+            }
+            items
+        })
+        .await
+        .map_err(|e| format!("Local model detection task failed: {}", e))?;
+        push_unique(disk_and_cli);
+
+        // Also probe LM Studio local OpenAI-compatible server if running.
+        if let Ok(resp) = client.get("http://127.0.0.1:1234/v1/models").send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(data) = body.get("data").and_then(Value::as_array) {
+                        let lm_models = data
+                            .iter()
+                            .filter_map(|m| m.get("id").and_then(Value::as_str))
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| LocalModelInfo {
+                                name: s.trim().to_string(),
+                                size_bytes: None,
+                                modified_at: None,
+                            })
+                            .collect();
+                        push_unique(lm_models);
+                    }
                 }
             }
         }
 
-        // Localhost fallback: check `ollama list` CLI if server isn't responding.
-        tauri::async_runtime::spawn_blocking(|| {
-            let output = Command::new("ollama")
-                .arg("list")
-                .output()
-                .map_err(|e| format!("Ollama is not running and 'ollama list' failed: {}", e))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("'ollama list' failed: {}", stderr.trim()));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            Ok(parse_ollama_list_output(&stdout))
-        })
-        .await
-        .map_err(|e| format!("Local model detection task failed: {}", e))?
+        Ok(found)
     }
 }
 

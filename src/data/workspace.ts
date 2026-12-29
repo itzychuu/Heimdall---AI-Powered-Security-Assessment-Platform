@@ -1,8 +1,12 @@
+export type ProjectAppType = "web_app" | "github_repo" | "local_path";
+
 export interface ProjectRecord {
   id: number;
   name: string;
   description: string;
   status: "Active" | "Paused" | "Completed";
+  app_type: ProjectAppType;
+  source_value: string;
   created_at: string;
   updated_at: string;
 }
@@ -121,11 +125,41 @@ export interface BackendScanResult {
   exit_code: number | null;
 }
 
+export interface BatchToolResult {
+  tool_id: string;
+  scan_id: string | null;
+  status: string;
+  exit_code: number | null;
+  error: string | null;
+  cve_ids: string[];
+  kev_matches: string[];
+}
+
+export interface BatchScanSummary {
+  target: string;
+  project: string;
+  results: BatchToolResult[];
+  extracted_cve_ids: string[];
+  kev_matches: string[];
+}
+
+export interface BatchScanProgress {
+  tool_id: string;
+  status: string;
+  completed: number;
+  total: number;
+}
+
+export interface ImageAttachment {
+  mime_type: string;
+  base64_data: string;
+}
+
 export interface ReportRecord {
   id: string;
   name: string;
   project: string;
-  format: "html" | "md";
+  format: "html" | "md" | "tex";
   file_path: string;
   findings_count: number;
   critical_count: number;
@@ -185,6 +219,7 @@ export interface AppSettings {
   cloud_api_url: string;
   cloud_api_key: string;
   cloud_model: string;
+  workspace_dir: string;
 }
 
 export interface VerificationProposal {

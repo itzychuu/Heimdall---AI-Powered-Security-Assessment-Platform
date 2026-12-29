@@ -40,7 +40,7 @@ export default function Reports() {
   const [error, setError] = useState("");
 
   const [search, setSearch] = useState("");
-  const [formatFilter, setFormatFilter] = useState<"all" | "html" | "md">("all");
+  const [formatFilter, setFormatFilter] = useState<"all" | "html" | "md" | "tex">("all");
 
   const [isGenerateOpen, setIsGenerateOpen] = useState(
     searchParams.get("new") === "1",
@@ -49,7 +49,7 @@ export default function Reports() {
   const [reportProject, setReportProject] = useState(
     searchParams.get("project") ?? "All Projects",
   );
-  const [reportFormat, setReportFormat] = useState<"html" | "md">("html");
+  const [reportFormat, setReportFormat] = useState<"html" | "md" | "tex">("html");
   const [generating, setGenerating] = useState(false);
 
   const [preview, setPreview] = useState<{
@@ -227,8 +227,8 @@ export default function Reports() {
           <div>
             <h2>Security Reports</h2>
             <p>
-              Exported HTML (print-to-PDF ready) and Markdown reports enriched
-              with CVE, CISA KEV, ATT&amp;CK, and mitigation data.
+              Exported HTML (print-to-PDF ready), Markdown (.md), and LaTeX (.tex)
+              reports enriched with CVE, CISA KEV, ATT&amp;CK, and mitigation data.
             </p>
           </div>
         </div>
@@ -250,13 +250,14 @@ export default function Reports() {
             <select
               value={formatFilter}
               onChange={(event) =>
-                setFormatFilter(event.target.value as "all" | "html" | "md")
+                setFormatFilter(event.target.value as "all" | "html" | "md" | "tex")
               }
               aria-label="Filter reports by format"
             >
               <option value="all">All formats</option>
               <option value="html">HTML</option>
               <option value="md">Markdown</option>
+              <option value="tex">LaTeX (.tex)</option>
             </select>
           </div>
         </div>
@@ -456,12 +457,13 @@ export default function Reports() {
                       id="report-format"
                       value={reportFormat}
                       onChange={(event) =>
-                        setReportFormat(event.target.value as "html" | "md")
+                        setReportFormat(event.target.value as "html" | "md" | "tex")
                       }
                       disabled={generating}
                     >
                       <option value="html">HTML (Print to PDF)</option>
                       <option value="md">Markdown (.md)</option>
+                      <option value="tex">LaTeX (.tex)</option>
                     </select>
                   </div>
                 </div>

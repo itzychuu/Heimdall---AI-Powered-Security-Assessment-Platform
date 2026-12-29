@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useNavigate } from "react-router-dom";
 import {
   Bot,
   Check,
@@ -23,6 +24,24 @@ import {
   type LocalModelInfo,
 } from "../data/workspace";
 import "../styles/settings.css";
+
+interface ToolDetectionSummary {
+  tool_id: string;
+  installed: boolean;
+}
+
+const CLOUD_PRESETS = [
+  { label: "OpenAI", url: "https://api.openai.com/v1" },
+  { label: "Anthropic (Claude)", url: "https://api.anthropic.com/v1" },
+  {
+    label: "Google Gemini",
+    url: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
+  { label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+  { label: "Groq", url: "https://api.groq.com/openai/v1" },
+  { label: "DeepSeek", url: "https://api.deepseek.com/v1" },
+  { label: "Custom", url: "" },
+];
 
 type SettingsSection =
   | "General"
@@ -88,6 +107,8 @@ function SectionIcon({
 }
 
 export default function Settings() {
+  const navigate = useNavigate();
+
   const [activeSection, setActiveSection] =
     useState<SettingsSection>("General");
 
@@ -99,13 +120,27 @@ export default function Settings() {
   const [autoDetectTools, setAutoDetectTools] =
     useState(true);
 
+  const [detectingTools, setDetectingTools] = useState(false);
+  const [toolDetectStatus, setToolDetectStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
   const [nvdApiKey, setNvdApiKey] = useState("");
   const [llmProvider, setLlmProvider] = useState<"local" | "cloud">("local");
   const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
-  const [ollamaModel, setOllamaModel] = useState("qwen3:4b-instruct");
+  const [ollamaModel, setOllamaModel] = useState("");
   const [cloudApiUrl, setCloudApiUrl] = useState("https://api.openai.com/v1");
   const [cloudApiKey, setCloudApiKey] = useState("");
   const [cloudModel, setCloudModel] = useState("");
+
+  const [workspaceDir, setWorkspaceDir] = useState("");
+  const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState("");
+  const [savingWorkspace, setSavingWorkspace] = useState(false);
+  const [workspaceStatus, setWorkspaceStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
 
   const [localModels, setLocalModels] = useState<LocalModelInfo[]>([]);
   const [detectingModels, setDetectingModels] = useState(false);
@@ -130,15 +165,17 @@ export default function Settings() {
     message: string;
   } | null>(null);
 
-  function currentSettings(): AppSettings {
+  function currentSettings(overrides?: Partial<AppSettings>): AppSettings {
     return {
       nvd_api_key: nvdApiKey.trim(),
       llm_provider: llmProvider,
       ollama_url: ollamaUrl.trim() || "http://127.0.0.1:11434",
-      ollama_model: ollamaModel.trim() || "qwen3:4b-instruct",
+      ollama_model: ollamaModel.trim(),
       cloud_api_url: cloudApiUrl.trim() || "https://api.openai.com/v1",
       cloud_api_key: cloudApiKey.trim(),
       cloud_model: cloudModel.trim(),
+      workspace_dir: workspaceDir.trim(),
+      ...overrides,
     };
   }
 
@@ -151,15 +188,93 @@ export default function Settings() {
       });
       setLocalModels(models);
       if (models.length === 0) {
-        setModelDetectNote("No local Ollama models detected.");
+        setOllamaModel("");
+        setModelDetectNote("No local models detected on this system.");
       } else {
-        setModelDetectNote(`Detected ${models.length} local model${models.length === 1 ? "" : "s"}.`);
+        setOllamaModel((current) =>
+          models.some((m) => m.name === current) ? current : models[0].name,
+        );
+        setModelDetectNote(
+          `Detected ${models.length} local model${models.length === 1 ? "" : "s"}.`,
+        );
       }
     } catch (err) {
       setLocalModels([]);
       setModelDetectNote(String(err));
     } finally {
       setDetectingModels(false);
+    }
+  }
+
+  async function handleDetectTools() {
+    setDetectingTools(true);
+    setToolDetectStatus(null);
+    try {
+      const results = await invoke<ToolDetectionSummary[]>("detect_tools");
+      const installed = results.filter((r) => r.installed);
+      const names = installed.map((r) => r.tool_id).join(", ");
+      setToolDetectStatus({
+        kind: "success",
+        message:
+          installed.length > 0
+            ? `Detected ${installed.length} of ${results.length} tools installed: ${names}.`
+            : `Scanned ${results.length} tools; none are currently installed on PATH.`,
+      });
+    } catch (err) {
+      setToolDetectStatus({ kind: "error", message: String(err) });
+    } finally {
+      setDetectingTools(false);
+    }
+  }
+
+  async function handlePickWorkspaceFolder() {
+    setWorkspaceStatus(null);
+    try {
+      const picked = await invoke<string | null>("pick_workspace_folder");
+      if (picked) {
+        setWorkspaceDir(picked);
+        const saved = await invoke<AppSettings>("save_settings", {
+          settings: currentSettings({ workspace_dir: picked }),
+        });
+        setWorkspaceDir(saved.workspace_dir);
+        setWorkspaceStatus({
+          kind: "success",
+          message: `Workspace location updated to ${saved.workspace_dir}.`,
+        });
+      }
+    } catch (err) {
+      setWorkspaceStatus({ kind: "error", message: String(err) });
+    }
+  }
+
+  async function handleSaveWorkspace(dirOverride?: string) {
+    setSavingWorkspace(true);
+    setWorkspaceStatus(null);
+    const nextDir = (dirOverride ?? workspaceDir).trim();
+    try {
+      const saved = await invoke<AppSettings>("save_settings", {
+        settings: currentSettings({ workspace_dir: nextDir }),
+      });
+      setWorkspaceDir(saved.workspace_dir);
+      setWorkspaceStatus({
+        kind: "success",
+        message: saved.workspace_dir
+          ? `Workspace saved: ${saved.workspace_dir}`
+          : "Workspace reset to default app data directory.",
+      });
+    } catch (err) {
+      setWorkspaceStatus({ kind: "error", message: String(err) });
+    } finally {
+      setSavingWorkspace(false);
+    }
+  }
+
+  async function handleOpenWorkspaceFolder() {
+    setWorkspaceStatus(null);
+    try {
+      await invoke("open_workspace_dir");
+    } catch (err) {
+      setWorkspaceStatus({ kind: "error", message: String(err) });
     }
   }
 
@@ -172,11 +287,20 @@ export default function Settings() {
           setNvdApiKey(settings.nvd_api_key ?? "");
           setLlmProvider(settings.llm_provider === "cloud" ? "cloud" : "local");
           setOllamaUrl(settings.ollama_url || "http://127.0.0.1:11434");
-          setOllamaModel(settings.ollama_model || "qwen3:4b-instruct");
+          setOllamaModel(settings.ollama_model ?? "");
           setCloudApiUrl(settings.cloud_api_url || "https://api.openai.com/v1");
           setCloudApiKey(settings.cloud_api_key ?? "");
           setCloudModel(settings.cloud_model ?? "");
+          setWorkspaceDir(settings.workspace_dir ?? "");
         }
+      })
+      .catch(() => {
+        // Ignore when running outside Tauri runtime.
+      });
+
+    invoke<string>("get_default_workspace_dir")
+      .then((dir) => {
+        if (active) setDefaultWorkspaceDir(dir);
       })
       .catch(() => {
         // Ignore when running outside Tauri runtime.
@@ -241,7 +365,7 @@ export default function Settings() {
       setCloudModel(saved.cloud_model);
       setLlmStatus({
         kind: "success",
-        message: `AI provider settings saved (${saved.llm_provider === "cloud" ? saved.cloud_model || "cloud" : saved.ollama_model}).`,
+        message: `AI provider settings saved (${saved.llm_provider === "cloud" ? saved.cloud_model || "cloud" : saved.ollama_model || "none selected"}).`,
       });
     } catch (err) {
       setLlmStatus({
@@ -442,13 +566,19 @@ export default function Settings() {
           <button
             type="button"
             className="settings-action-row"
+            onClick={handleDetectTools}
+            disabled={detectingTools}
           >
             <div className="settings-row-icon">
               <Shield size={18} />
             </div>
 
             <div className="settings-row-content">
-              <strong>Detect installed tools</strong>
+              <strong>
+                {detectingTools
+                  ? "Scanning system for tools..."
+                  : "Detect installed tools"}
+              </strong>
 
               <span>
                 Scan your system for supported security
@@ -459,9 +589,22 @@ export default function Settings() {
             <ChevronRight size={18} />
           </button>
 
+          {toolDetectStatus && (
+            <div
+              className={`settings-status-message ${
+                toolDetectStatus.kind === "error"
+                  ? "settings-status-error"
+                  : "settings-status-success"
+              }`}
+            >
+              {toolDetectStatus.message}
+            </div>
+          )}
+
           <button
             type="button"
             className="settings-action-row"
+            onClick={() => navigate("/tools")}
           >
             <div className="settings-row-icon">
               <Wrench size={18} />
@@ -569,21 +712,21 @@ export default function Settings() {
                   <strong>Local Model</strong>
                   <span>
                     {modelDetectNote ||
-                      "Select any installed local model or enter a model tag."}
+                      "Heimdall scans Ollama, manifests, and LM Studio for models on your system."}
                   </span>
                 </div>
                 <div className="settings-inline-controls">
                   {localModels.length > 0 ? (
                     <select
-                      value={ollamaModel}
+                      value={
+                        localModels.some((m) => m.name === ollamaModel)
+                          ? ollamaModel
+                          : localModels[0].name
+                      }
                       onChange={(event) => setOllamaModel(event.target.value)}
                       className="settings-select"
                       aria-label="Select local model"
                     >
-                      {!localModels.some((m) => m.name === ollamaModel) &&
-                        ollamaModel && (
-                          <option value={ollamaModel}>{ollamaModel}</option>
-                        )}
                       {localModels.map((model) => (
                         <option key={model.name} value={model.name}>
                           {model.name}
@@ -600,7 +743,7 @@ export default function Settings() {
                       onChange={(event) => setOllamaModel(event.target.value)}
                       className="settings-text-input"
                       aria-label="Local model name"
-                      placeholder="qwen3:4b-instruct"
+                      placeholder="No local models found"
                     />
                   )}
                   <button
@@ -621,8 +764,41 @@ export default function Settings() {
                   <Bot size={18} />
                 </div>
                 <div className="settings-row-content">
+                  <strong>Provider Preset</strong>
+                  <span>
+                    Quick-fill the API URL for OpenAI, Anthropic, Gemini, OpenRouter, Groq, or DeepSeek.
+                  </span>
+                </div>
+                <select
+                  value={
+                    CLOUD_PRESETS.find((p) => p.url && p.url === cloudApiUrl)
+                      ?.url ?? ""
+                  }
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setCloudApiUrl(event.target.value);
+                    }
+                  }}
+                  className="settings-select"
+                  aria-label="Cloud provider preset"
+                >
+                  {CLOUD_PRESETS.map((preset) => (
+                    <option key={preset.label} value={preset.url}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-icon">
+                  <Bot size={18} />
+                </div>
+                <div className="settings-row-content">
                   <strong>API Base URL</strong>
-                  <span>OpenAI-compatible endpoint base URL (without /chat/completions).</span>
+                  <span>
+                    OpenAI-compatible base URL or Anthropic https://api.anthropic.com/v1.
+                  </span>
                 </div>
                 <input
                   type="text"
@@ -718,8 +894,8 @@ export default function Settings() {
             <strong>{llmProvider === "local" ? "Local AI (Ollama)" : "Cloud AI"}</strong>
             <p>
               {llmProvider === "local"
-                ? "Heimdall detects installed Ollama models via /api/tags (with CLI fallback) and keeps prompts on your machine."
-                : "Supports any OpenAI-compatible Chat Completions endpoint (OpenAI, OpenRouter, Groq, Gemini OpenAI-compat, vLLM)."}
+                ? "Heimdall detects installed local models from Ollama (/api/tags, CLI, manifests) and LM Studio on this machine."
+                : "Supports Anthropic Messages API (/v1/messages) and OpenAI-compatible endpoints (OpenAI, Gemini, OpenRouter, Groq, DeepSeek, vLLM)."}
             </p>
           </div>
         </div>
@@ -755,19 +931,68 @@ export default function Settings() {
               <strong>Workspace location</strong>
 
               <span>
-                Location used for projects, scans, reports,
-                and application data.
+                Folder where generated reports (under /reports) and the
+                findings.json snapshot are stored.
               </span>
             </div>
 
-            <button
-              type="button"
-              className="settings-value-button"
-            >
-              Default
-              <ChevronRight size={16} />
-            </button>
+            <div className="settings-inline-controls">
+              <input
+                type="text"
+                value={workspaceDir}
+                onChange={(event) => setWorkspaceDir(event.target.value)}
+                placeholder={defaultWorkspaceDir || "Default app data folder"}
+                aria-label="Workspace location"
+                className="settings-text-input"
+                disabled={savingWorkspace}
+              />
+              <button
+                type="button"
+                className="settings-value-button"
+                onClick={handlePickWorkspaceFolder}
+                disabled={savingWorkspace}
+              >
+                Choose Folder
+              </button>
+              <button
+                type="button"
+                className="settings-value-button"
+                onClick={() => handleSaveWorkspace()}
+                disabled={savingWorkspace}
+              >
+                {savingWorkspace ? "Saving..." : "Save"}
+              </button>
+              {workspaceDir && (
+                <button
+                  type="button"
+                  className="settings-value-button"
+                  onClick={() => handleSaveWorkspace("")}
+                  disabled={savingWorkspace}
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                className="settings-value-button"
+                onClick={handleOpenWorkspaceFolder}
+              >
+                Open
+              </button>
+            </div>
           </div>
+
+          {workspaceStatus && (
+            <div
+              className={`settings-status-message ${
+                workspaceStatus.kind === "error"
+                  ? "settings-status-error"
+                  : "settings-status-success"
+              }`}
+            >
+              {workspaceStatus.message}
+            </div>
+          )}
         </div>
 
         <div className="settings-group">
@@ -871,8 +1096,10 @@ export default function Settings() {
             <strong>Workspace data</strong>
 
             <p>
-              This location will eventually contain
-              Heimdall's local project and assessment data.
+              Generated HTML/Markdown reports are stored under{" "}
+              <code>&lt;workspace&gt;/reports/</code>, and a{" "}
+              <code>findings.json</code> snapshot is synced whenever a custom
+              folder is set.
             </p>
           </div>
         </div>
