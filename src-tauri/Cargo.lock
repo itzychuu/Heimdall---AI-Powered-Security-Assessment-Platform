@@ -1518,6 +1518,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "heimdall"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
