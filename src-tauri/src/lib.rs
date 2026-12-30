@@ -13,7 +13,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            match data::get_connection(app.handle()) {
+            match data::get_threat_intel_connection(app.handle()) {
                 Ok(conn) => {
                     let mut data_dir = app.path().resource_dir().ok().map(|dir| dir.join("data"));
                     #[cfg(debug_assertions)]
@@ -28,6 +28,43 @@ pub fn run() {
                             eprintln!("Failed to resolve Heimdall resource directory.");
                         }
                     }
+
+                    // Non-blocking background refresh for stale dynamic feeds (24h threshold).
+                    let bg_app = app.handle().clone();
+                    std::thread::spawn(move || {
+                        let Ok(bg_conn) = data::get_threat_intel_connection(&bg_app) else {
+                            return;
+                        };
+                        let now = data::nvd_sync::current_unix_secs();
+                        let day = data::feeds::DAILY_REFRESH_SECS;
+
+                        if data::feeds::is_source_stale(&bg_conn, data::feeds::SYNC_SOURCE_KEV, day, now) {
+                            if let Err(e) = tauri::async_runtime::block_on(data::feeds::refresh_kev_live(&bg_conn)) {
+                                eprintln!("bg_sync(kev): {}", e);
+                            }
+                        }
+                        if data::feeds::is_source_stale(&bg_conn, data::epss_sync::SYNC_SOURCE_EPSS, day, now) {
+                            if let Err(e) = tauri::async_runtime::block_on(data::epss_sync::full_sync(&bg_conn)) {
+                                eprintln!("bg_sync(epss): {}", e);
+                            }
+                        }
+                        if data::feeds::is_source_stale(&bg_conn, data::osv_sync::SYNC_SOURCE_OSV, day, now) {
+                            if let Err(e) = tauri::async_runtime::block_on(data::osv_sync::full_sync(&bg_conn)) {
+                                eprintln!("bg_sync(osv): {}", e);
+                            }
+                        }
+                        if data::feeds::is_source_stale(&bg_conn, "nvd", day, now) {
+                            if let Ok(settings) = commands::data::load_settings(&bg_app) {
+                                if !settings.nvd_api_key.trim().is_empty() {
+                                    if let Err(e) = tauri::async_runtime::block_on(
+                                        data::nvd_sync::incremental_sync(settings.nvd_api_key.trim(), &bg_conn),
+                                    ) {
+                                        eprintln!("bg_sync(nvd): {}", e);
+                                    }
+                                }
+                            }
+                        }
+                    });
                 }
                 Err(error) => {
                     eprintln!("Failed to initialize Heimdall database: {}", error);
@@ -48,6 +85,7 @@ pub fn run() {
             commands::agent::agent_reason,
             commands::agent::agent_execute,
             commands::agent::save_generated_script,
+            commands::agent::justify_static_candidate,
             commands::agent::run_assessment_loop,
             commands::agent::propose_verification_checks,
             commands::agent::run_verification_check,
@@ -57,6 +95,7 @@ pub fn run() {
             commands::data::get_settings,
             commands::data::save_settings,
             commands::data::sync_nvd_data,
+            commands::data::get_sync_status,
             commands::data::list_projects,
             commands::data::get_project,
             commands::data::save_project,

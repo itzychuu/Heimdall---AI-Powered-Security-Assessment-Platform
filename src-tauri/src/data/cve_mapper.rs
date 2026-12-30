@@ -3,6 +3,17 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+use crate::analysis::dependencies::DetectedDependency;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OsvMatch {
+    pub dependency: DetectedDependency,
+    pub osv_id: String,
+    pub summary: String,
+    pub severity: String,
+    pub related_cve_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MappedMitigation {
     pub mitigation_id: String,
@@ -45,6 +56,9 @@ pub struct CveMappingResult {
     pub last_modified: String,
     pub cwe_ids: Vec<String>,
     pub kev: Option<KevInfo>,
+    pub epss_score: Option<f64>,
+    pub epss_percentile: Option<f64>,
+    pub epss_date: Option<String>,
     pub capec_entries: Vec<MappedCapec>,
     pub techniques: Vec<MappedTechnique>,
 }
@@ -141,6 +155,12 @@ pub fn extract_cwe_ids(text: &str) -> Vec<String> {
     results
 }
 
+fn build_fts_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 fn split_csv_ids(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -352,6 +372,19 @@ pub fn map_cve(conn: &Connection, cve_id: &str) -> Result<Option<CveMappingResul
 
     let (capec_entries, techniques) = map_cwes_to_techniques(conn, &cwe_ids)?;
 
+    let epss_row: Option<(f64, f64, String)> = conn
+        .query_row(
+            "SELECT score, percentile, score_date FROM epss_scores WHERE cve_id = ?1",
+            [&normalized],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to query EPSS for '{}': {}", normalized, e))?;
+    let (epss_score, epss_percentile, epss_date) = match epss_row {
+        Some((s, p, d)) => (Some(s), Some(p), Some(d)),
+        None => (None, None, None),
+    };
+
     Ok(Some(CveMappingResult {
         cve_id: normalized,
         description,
@@ -360,6 +393,9 @@ pub fn map_cve(conn: &Connection, cve_id: &str) -> Result<Option<CveMappingResul
         last_modified,
         cwe_ids,
         kev,
+        epss_score,
+        epss_percentile,
+        epss_date,
         capec_entries,
         techniques,
     }))
@@ -403,20 +439,22 @@ pub fn search_cves(
             }
         }
     } else if upper.starts_with("CWE-") {
+        let fts_query = build_fts_query(&upper);
         let mut stmt = conn
             .prepare(
-                "SELECT cve_id, cwe_ids FROM cves
-                 WHERE cwe_ids LIKE ?1
-                 ORDER BY COALESCE(cvss_score, 0) DESC, last_modified DESC
+                "SELECT c.cve_id, c.cwe_ids
+                 FROM cves_fts f
+                 INNER JOIN cves c ON c.rowid = f.rowid
+                 WHERE cves_fts MATCH ?1
+                 ORDER BY COALESCE(c.cvss_score, 0) DESC, c.last_modified DESC
                  LIMIT 200",
             )
-            .map_err(|e| format!("Failed to prepare CWE search: {}", e))?;
-        let pattern = format!("%{}%", upper);
+            .map_err(|e| format!("Failed to prepare FTS5 CWE search: {}", e))?;
         let rows = stmt
-            .query_map([pattern], |r| {
+            .query_map([fts_query], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
-            .map_err(|e| format!("Failed to execute CWE search: {}", e))?;
+            .map_err(|e| format!("Failed to execute FTS5 CWE search: {}", e))?;
         for r in rows {
             let (id, raw_cwes) = r.map_err(|e| format!("Failed to read CWE row: {}", e))?;
             if split_csv_ids(&raw_cwes).iter().any(|c| c == &upper) && seen.insert(id.clone()) {
@@ -427,20 +465,24 @@ pub fn search_cves(
             }
         }
     } else {
-        let pattern = format!("%{}%", trimmed);
+        let fts_query = build_fts_query(trimmed);
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut stmt = conn
             .prepare(
                 "SELECT c.cve_id
-                 FROM cves c
+                 FROM cves_fts f
+                 INNER JOIN cves c ON c.rowid = f.rowid
                  LEFT JOIN kev k ON k.cve_id = c.cve_id
-                 WHERE c.description LIKE ?1
+                 WHERE cves_fts MATCH ?1
                  ORDER BY (k.cve_id IS NOT NULL) DESC, COALESCE(c.cvss_score, 0) DESC, c.last_modified DESC
                  LIMIT ?2",
             )
-            .map_err(|e| format!("Failed to prepare keyword CVE search: {}", e))?;
+            .map_err(|e| format!("Failed to prepare FTS5 CVE search: {}", e))?;
         let rows = stmt
-            .query_map(params![pattern, capped], |r| r.get::<_, String>(0))
-            .map_err(|e| format!("Failed to execute keyword CVE search: {}", e))?;
+            .query_map(params![fts_query, capped], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("Failed to execute FTS5 CVE search: {}", e))?;
         for r in rows {
             let id = r.map_err(|e| format!("Failed to read CVE id: {}", e))?;
             if seen.insert(id.clone()) {
@@ -456,6 +498,101 @@ pub fn search_cves(
         }
     }
     Ok(results)
+}
+
+/// Best-effort numeric component version comparison (not a full semver implementation;
+/// pre-release/build suffixes after `-`/`+` are stripped before comparing dot-separated numbers).
+fn compare_versions_best_effort(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse_parts = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches('v')
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let pa = parse_parts(a);
+    let pb = parse_parts(b);
+    let max_len = pa.len().max(pb.len());
+    for i in 0..max_len {
+        let va = pa.get(i).copied().unwrap_or(0);
+        let vb = pb.get(i).copied().unwrap_or(0);
+        match va.cmp(&vb) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn version_in_range(version: &str, introduced: &str, fixed: Option<&str>) -> bool {
+    let intro = if introduced.trim().is_empty() {
+        "0"
+    } else {
+        introduced.trim()
+    };
+    if compare_versions_best_effort(version, intro) == std::cmp::Ordering::Less {
+        return false;
+    }
+    if let Some(fix) = fixed.map(str::trim).filter(|s| !s.is_empty()) {
+        if compare_versions_best_effort(version, fix) != std::cmp::Ordering::Less {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn match_dependencies_against_osv(
+    conn: &Connection,
+    deps: &[DetectedDependency],
+) -> Result<Vec<OsvMatch>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.osv_id, r.introduced_version, r.fixed_version,
+                    v.summary, v.severity, v.related_cve_ids
+             FROM osv_affected_ranges r
+             INNER JOIN osv_vulnerabilities v ON v.osv_id = r.osv_id
+             WHERE r.ecosystem = ?1 AND r.package_name = ?2",
+        )
+        .map_err(|e| format!("Failed to prepare OSV dependency lookup: {}", e))?;
+
+    let mut matches = Vec::new();
+    let mut seen = HashSet::new();
+
+    for dep in deps {
+        let rows = stmt
+            .query_map(params![dep.ecosystem, dep.name], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| format!("Failed to query OSV ranges for '{}': {}", dep.name, e))?;
+
+        for row in rows {
+            let (osv_id, intro, fixed, summary, severity, raw_cves) =
+                row.map_err(|e| format!("Failed to read OSV range row: {}", e))?;
+            if version_in_range(&dep.version, &intro, fixed.as_deref())
+                && seen.insert((dep.ecosystem.clone(), dep.name.clone(), dep.version.clone(), osv_id.clone()))
+            {
+                matches.push(OsvMatch {
+                    dependency: dep.clone(),
+                    osv_id,
+                    summary,
+                    severity,
+                    related_cve_ids: split_csv_ids(&raw_cves),
+                });
+            }
+        }
+    }
+
+    Ok(matches)
 }
 
 pub fn analyze_scan_output(
@@ -587,6 +724,7 @@ mod tests {
 
         assert_eq!(result.cve_id, "CVE-2024-1000");
         assert_eq!(result.cvss_score, Some(7.5));
+        assert!(result.epss_score.is_none());
         assert!(result.kev.is_some());
         assert_eq!(result.kev.unwrap().known_ransomware, "Known");
         assert_eq!(result.capec_entries.len(), 1);
@@ -624,5 +762,70 @@ mod tests {
         assert_eq!(analysis.mapped_cves.len(), 1);
         assert_eq!(analysis.kev_matches, vec!["CVE-2024-5555"]);
         assert_eq!(analysis.unmapped_cve_ids, vec!["CVE-2099-9999"]);
+    }
+
+    #[test]
+    fn test_match_dependencies_against_osv_range_bounds() {
+        use crate::analysis::dependencies::parse_package_json;
+        use crate::data::osv_sync::parse_and_upsert_osv_record;
+
+        let conn = Connection::open_in_memory().expect("open db");
+        init_schema(&conn).expect("init schema");
+
+        let osv_record: serde_json::Value = serde_json::from_str(
+            r#"{
+                "id": "GHSA-29mw-wpgm-hmr9",
+                "summary": "Prototype Pollution in lodash",
+                "severity": [{ "type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:H" }],
+                "aliases": ["CVE-2020-8203"],
+                "affected": [{
+                    "package": { "ecosystem": "npm", "name": "lodash" },
+                    "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "4.17.19" }] }]
+                }]
+            }"#,
+        )
+        .unwrap();
+        parse_and_upsert_osv_record(&conn, &osv_record).unwrap();
+
+        let vuln_deps = parse_package_json(r#"{"dependencies":{"lodash":"^4.17.15"}}"#);
+        let hits = match_dependencies_against_osv(&conn, &vuln_deps).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].osv_id, "GHSA-29mw-wpgm-hmr9");
+        assert_eq!(hits[0].related_cve_ids, vec!["CVE-2020-8203"]);
+
+        let safe_deps = parse_package_json(r#"{"dependencies":{"lodash":"^4.17.21"}}"#);
+        let misses = match_dependencies_against_osv(&conn, &safe_deps).unwrap();
+        assert!(misses.is_empty());
+    }
+
+    #[test]
+    fn test_fts5_search_cves_single_and_multi_word() {
+        let conn = Connection::open_in_memory().expect("open db");
+        init_schema(&conn).expect("init schema");
+
+        for (id, desc, score) in [
+            ("CVE-2021-44228", "Apache Log4j2 JNDI remote code execution vulnerability", 10.0),
+            ("CVE-2023-38408", "OpenSSH ssh-agent remote code execution via PKCS#11", 9.8),
+            ("CVE-2024-0001", "Buffer overflow in Acme PDF viewer", 6.5),
+        ] {
+            conn.execute(
+                "INSERT INTO cves (cve_id, description, cvss_score, published, last_modified, cwe_ids)
+                 VALUES (?1, ?2, ?3, '2024-01-01', '2024-01-02', 'CWE-78')",
+                params![id, desc, score],
+            )
+            .unwrap();
+        }
+
+        let log4j = search_cves(&conn, "Log4j2 JNDI", 10).unwrap();
+        assert_eq!(log4j.len(), 1);
+        assert_eq!(log4j[0].cve_id, "CVE-2021-44228");
+
+        let rce = search_cves(&conn, "remote execution", 10).unwrap();
+        assert_eq!(rce.len(), 2);
+        assert_eq!(rce[0].cve_id, "CVE-2021-44228");
+
+        let ssh = search_cves(&conn, "ssh-agent", 10).unwrap();
+        assert_eq!(ssh.len(), 1);
+        assert_eq!(ssh[0].cve_id, "CVE-2023-38408");
     }
 }

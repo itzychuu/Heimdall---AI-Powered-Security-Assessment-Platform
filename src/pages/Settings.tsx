@@ -20,8 +20,10 @@ import {
 
 import {
   formatBytes,
+  formatShortDate,
   type AppSettings,
   type LocalModelInfo,
+  type SourceSyncStatus,
 } from "../data/workspace";
 import "../styles/settings.css";
 
@@ -164,6 +166,7 @@ export default function Settings() {
     kind: "success" | "error";
     message: string;
   } | null>(null);
+  const [syncSources, setSyncSources] = useState<SourceSyncStatus[]>([]);
 
   function currentSettings(overrides?: Partial<AppSettings>): AppSettings {
     return {
@@ -301,6 +304,14 @@ export default function Settings() {
     invoke<string>("get_default_workspace_dir")
       .then((dir) => {
         if (active) setDefaultWorkspaceDir(dir);
+      })
+      .catch(() => {
+        // Ignore when running outside Tauri runtime.
+      });
+
+    invoke<SourceSyncStatus[]>("get_sync_status")
+      .then((list) => {
+        if (active) setSyncSources(list);
       })
       .catch(() => {
         // Ignore when running outside Tauri runtime.
@@ -1085,6 +1096,24 @@ export default function Settings() {
               }`}
             >
               {syncStatus.message}
+            </div>
+          )}
+
+          {syncSources.length > 0 && (
+            <div style={{ padding: "12px 18px", borderTop: "1px solid #2b2925", display: "grid", gap: "6px" }}>
+              {syncSources.map((src) => (
+                <div
+                  key={src.source}
+                  style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#b8b1a5" }}
+                >
+                  <span>
+                    <strong style={{ color: "#f1ede4" }}>{src.label}</strong> ({src.row_count.toLocaleString()} rows)
+                  </span>
+                  <span>
+                    {src.last_synced ? `Last synced: ${formatShortDate(src.last_synced)}` : "Never synced"}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>

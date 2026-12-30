@@ -118,23 +118,102 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_data_dir.join(SETTINGS_FILE))
 }
 
-pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
-    let path = settings_path(app)?;
-    if !path.exists() {
-        return Ok(AppSettings::default());
+fn load_settings_from_dir(data_dir: &std::path::Path) -> Result<AppSettings, String> {
+    let path = data_dir.join(SETTINGS_FILE);
+    let mut settings = if path.exists() {
+        let contents = fs::read_to_string(&path)
+            .map_err(|error| format!("Failed to read settings store: {}", error))?;
+        if contents.trim().is_empty() {
+            AppSettings::default()
+        } else {
+            serde_json::from_str::<AppSettings>(&contents)
+                .map_err(|error| format!("Failed to parse settings store: {}", error))?
+        }
+    } else {
+        AppSettings::default()
+    };
+
+    // One-time migration: move legacy plaintext API keys out of settings.json into Stronghold.
+    let mut migrated = false;
+    if !settings.nvd_api_key.trim().is_empty() {
+        data::secrets::set_secret(data_dir, "nvd_api_key", settings.nvd_api_key.trim())?;
+        settings.nvd_api_key.clear();
+        migrated = true;
+    }
+    if !settings.cloud_api_key.trim().is_empty() {
+        data::secrets::set_secret(data_dir, "cloud_api_key", settings.cloud_api_key.trim())?;
+        settings.cloud_api_key.clear();
+        migrated = true;
+    }
+    if migrated {
+        eprintln!("settings: migrated plaintext API keys from settings.json into OS-native secret store");
+        let sanitized_json = serde_json::to_string_pretty(&settings)
+            .map_err(|error| format!("Failed to serialize migrated settings: {}", error))?;
+        fs::write(&path, sanitized_json)
+            .map_err(|error| format!("Failed to rewrite sanitized settings.json: {}", error))?;
     }
 
-    let contents = fs::read_to_string(&path).map_err(|error| {
-        format!("Failed to read settings store: {}", error)
-    })?;
+    settings.nvd_api_key = data::secrets::get_secret(data_dir, "nvd_api_key")?;
+    settings.cloud_api_key = data::secrets::get_secret(data_dir, "cloud_api_key")?;
+    Ok(settings)
+}
 
-    if contents.trim().is_empty() {
-        return Ok(AppSettings::default());
-    }
+fn save_settings_to_dir(
+    data_dir: &std::path::Path,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    fs::create_dir_all(data_dir)
+        .map_err(|error| format!("Failed to create settings directory: {}", error))?;
+    let path = data_dir.join(SETTINGS_FILE);
+    let llm_provider = if settings.llm_provider.trim().eq_ignore_ascii_case("cloud") {
+        "cloud".to_string()
+    } else {
+        "local".to_string()
+    };
+    let nvd_key = settings.nvd_api_key.trim().to_string();
+    let cloud_key = settings.cloud_api_key.trim().to_string();
 
-    serde_json::from_str(&contents).map_err(|error| {
-        format!("Failed to parse settings store: {}", error)
+    data::secrets::set_secret(data_dir, "nvd_api_key", &nvd_key)?;
+    data::secrets::set_secret(data_dir, "cloud_api_key", &cloud_key)?;
+
+    // Keep secrets blank in settings.json on disk; return full AppSettings to the UI.
+    let on_disk = AppSettings {
+        nvd_api_key: String::new(),
+        llm_provider: llm_provider.clone(),
+        ollama_url: if settings.ollama_url.trim().is_empty() {
+            default_ollama_url()
+        } else {
+            settings.ollama_url.trim().to_string()
+        },
+        ollama_model: settings.ollama_model.trim().to_string(),
+        cloud_api_url: if settings.cloud_api_url.trim().is_empty() {
+            default_cloud_api_url()
+        } else {
+            settings.cloud_api_url.trim().to_string()
+        },
+        cloud_api_key: String::new(),
+        cloud_model: settings.cloud_model.trim().to_string(),
+        workspace_dir: settings.workspace_dir.trim().to_string(),
+    };
+
+    let contents = serde_json::to_string_pretty(&on_disk)
+        .map_err(|error| format!("Failed to serialize settings store: {}", error))?;
+    fs::write(&path, contents)
+        .map_err(|error| format!("Failed to write settings store: {}", error))?;
+
+    Ok(AppSettings {
+        nvd_api_key: nvd_key,
+        cloud_api_key: cloud_key,
+        ..on_disk
     })
+}
+
+pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
+    let dir = settings_path(app)?
+        .parent()
+        .ok_or_else(|| "Invalid settings path".to_string())?
+        .to_path_buf();
+    load_settings_from_dir(&dir)
 }
 
 #[tauri::command]
@@ -147,40 +226,54 @@ pub async fn save_settings(
     app: AppHandle,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let path = settings_path(&app)?;
-    let llm_provider = if settings.llm_provider.trim().eq_ignore_ascii_case("cloud") {
-        "cloud".to_string()
-    } else {
-        "local".to_string()
-    };
-    let sanitized = AppSettings {
-        nvd_api_key: settings.nvd_api_key.trim().to_string(),
-        llm_provider,
-        ollama_url: if settings.ollama_url.trim().is_empty() {
-            default_ollama_url()
-        } else {
-            settings.ollama_url.trim().to_string()
-        },
-        ollama_model: settings.ollama_model.trim().to_string(),
-        cloud_api_url: if settings.cloud_api_url.trim().is_empty() {
-            default_cloud_api_url()
-        } else {
-            settings.cloud_api_url.trim().to_string()
-        },
-        cloud_api_key: settings.cloud_api_key.trim().to_string(),
-        cloud_model: settings.cloud_model.trim().to_string(),
-        workspace_dir: settings.workspace_dir.trim().to_string(),
-    };
+    let dir = settings_path(&app)?
+        .parent()
+        .ok_or_else(|| "Invalid settings path".to_string())?
+        .to_path_buf();
+    save_settings_to_dir(&dir, settings)
+}
 
-    let contents = serde_json::to_string_pretty(&sanitized).map_err(|error| {
-        format!("Failed to serialize settings store: {}", error)
-    })?;
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fs::write(&path, contents).map_err(|error| {
-        format!("Failed to write settings store: {}", error)
-    })?;
+    #[test]
+    fn test_settings_migrates_plaintext_keys_to_stronghold_and_strips_json() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("heimdall-settings-mig-{}", nanos));
+        fs::create_dir_all(&dir).unwrap();
 
-    Ok(sanitized)
+        let legacy_json = serde_json::json!({
+            "nvd_api_key": "legacy-nvd-secret",
+            "cloud_api_key": "legacy-cloud-secret",
+            "llm_provider": "cloud",
+            "cloud_model": "gpt-4o-mini"
+        });
+        fs::write(dir.join(SETTINGS_FILE), legacy_json.to_string()).unwrap();
+
+        let loaded = load_settings_from_dir(&dir).unwrap();
+        assert_eq!(loaded.nvd_api_key, "legacy-nvd-secret");
+        assert_eq!(loaded.cloud_api_key, "legacy-cloud-secret");
+        assert_eq!(loaded.cloud_model, "gpt-4o-mini");
+
+        let disk_after = fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!disk_after.contains("legacy-nvd-secret"));
+        assert!(!disk_after.contains("legacy-cloud-secret"));
+
+        let mut updated = loaded.clone();
+        updated.nvd_api_key = "new-nvd-secret".to_string();
+        let saved = save_settings_to_dir(&dir, updated).unwrap();
+        assert_eq!(saved.nvd_api_key, "new-nvd-secret");
+        let disk_after_save = fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!disk_after_save.contains("new-nvd-secret"));
+        assert_eq!(load_settings_from_dir(&dir).unwrap().nvd_api_key, "new-nvd-secret");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[tauri::command]
@@ -196,7 +289,7 @@ pub async fn sync_nvd_data(
     // Run on a dedicated thread so rusqlite::Connection (!Sync) does not cross
     // a Send async boundary and block_on executes outside Tokio's worker pool.
     let worker = std::thread::spawn(move || {
-        let conn = data::get_connection(&app)?;
+        let conn = data::get_threat_intel_connection(&app)?;
         tauri::async_runtime::block_on(
             data::nvd_sync::incremental_sync(&trimmed_key, &conn),
         )
@@ -217,7 +310,7 @@ pub async fn sync_nvd_data(
 pub async fn list_projects(
     app: AppHandle,
 ) -> Result<Vec<data::workspace::ProjectRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::list_projects(&conn)
 }
 
@@ -226,7 +319,7 @@ pub async fn get_project(
     app: AppHandle,
     id: i64,
 ) -> Result<Option<data::workspace::ProjectRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::get_project(&conn, id)
 }
 
@@ -236,7 +329,7 @@ pub async fn save_project(
     project: data::workspace::ProjectRecord,
 ) -> Result<data::workspace::ProjectRecord, String> {
     let is_new = project.id == 0;
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let saved = data::workspace::save_project(&conn, &project)?;
 
     if is_new && !saved.source_value.is_empty() {
@@ -264,7 +357,7 @@ pub async fn save_project(
 
 #[tauri::command]
 pub async fn delete_project(app: AppHandle, id: i64) -> Result<bool, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::delete_project(&conn, id)
 }
 
@@ -274,7 +367,7 @@ pub async fn delete_project(app: AppHandle, id: i64) -> Result<bool, String> {
 pub async fn list_targets(
     app: AppHandle,
 ) -> Result<Vec<data::workspace::TargetRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::list_targets(&conn)
 }
 
@@ -283,7 +376,7 @@ pub async fn get_target(
     app: AppHandle,
     id: String,
 ) -> Result<Option<data::workspace::TargetRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::get_target(&conn, &id)
 }
 
@@ -292,13 +385,13 @@ pub async fn save_target(
     app: AppHandle,
     target: data::workspace::TargetRecord,
 ) -> Result<data::workspace::TargetRecord, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::save_target(&conn, &target)
 }
 
 #[tauri::command]
 pub async fn delete_target(app: AppHandle, id: String) -> Result<bool, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::delete_target(&conn, &id)
 }
 
@@ -308,7 +401,7 @@ pub async fn delete_target(app: AppHandle, id: String) -> Result<bool, String> {
 pub async fn list_findings(
     app: AppHandle,
 ) -> Result<Vec<data::workspace::FindingRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::list_findings(&conn)
 }
 
@@ -317,7 +410,7 @@ pub async fn get_finding(
     app: AppHandle,
     id: String,
 ) -> Result<Option<data::workspace::FindingRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::get_finding(&conn, &id)
 }
 
@@ -326,7 +419,7 @@ pub async fn save_finding(
     app: AppHandle,
     finding: data::workspace::FindingRecord,
 ) -> Result<data::workspace::FindingRecord, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let saved = data::workspace::save_finding(&conn, &finding)?;
     sync_findings_snapshot(&app, &conn);
     Ok(saved)
@@ -334,7 +427,7 @@ pub async fn save_finding(
 
 #[tauri::command]
 pub async fn delete_finding(app: AppHandle, id: String) -> Result<bool, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let deleted = data::workspace::delete_finding(&conn, &id)?;
     if deleted {
         sync_findings_snapshot(&app, &conn);
@@ -351,7 +444,7 @@ pub async fn analyze_scan_cves(
 ) -> Result<data::cve_mapper::ScanAnalysisResult, String> {
     let scan = crate::scans::store::get_scan(&app, &scan_id)?
         .ok_or_else(|| format!("Scan '{}' not found.", scan_id))?;
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_threat_intel_connection(&app)?;
     data::cve_mapper::analyze_scan_output(&conn, &scan.stdout, &scan.stderr)
 }
 
@@ -360,7 +453,7 @@ pub async fn map_cve_details(
     app: AppHandle,
     cve_id: String,
 ) -> Result<Option<data::cve_mapper::CveMappingResult>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_threat_intel_connection(&app)?;
     data::cve_mapper::map_cve(&conn, &cve_id)
 }
 
@@ -369,11 +462,12 @@ pub async fn map_finding_intelligence(
     app: AppHandle,
     finding_id: String,
 ) -> Result<Vec<data::cve_mapper::CveMappingResult>, String> {
-    let conn = data::get_connection(&app)?;
-    let Some(finding) = data::workspace::get_finding(&conn, &finding_id)? else {
+    let ws_conn = data::get_workspace_connection(&app)?;
+    let Some(finding) = data::workspace::get_finding(&ws_conn, &finding_id)? else {
         return Ok(Vec::new());
     };
-    data::reports::resolve_finding_mappings(&conn, &finding)
+    let ti_conn = data::get_threat_intel_connection(&app)?;
+    data::reports::resolve_finding_mappings(&ti_conn, &finding)
 }
 
 #[tauri::command]
@@ -382,7 +476,7 @@ pub async fn search_cve_database(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<data::cve_mapper::CveMappingResult>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_threat_intel_connection(&app)?;
     data::cve_mapper::search_cves(&conn, &query, limit.unwrap_or(15))
 }
 
@@ -421,7 +515,10 @@ pub struct DashboardSummary {
 fn count_table(conn: &rusqlite::Connection, table: &str) -> i64 {
     let sql = match table {
         "cves" => "SELECT COUNT(*) FROM cves",
+        "kev" => "SELECT COUNT(*) FROM kev",
         "attack_techniques" => "SELECT COUNT(*) FROM attack_techniques",
+        "osv_vulnerabilities" => "SELECT COUNT(*) FROM osv_vulnerabilities",
+        "epss_scores" => "SELECT COUNT(*) FROM epss_scores",
         _ => return 0,
     };
     conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
@@ -429,10 +526,11 @@ fn count_table(conn: &rusqlite::Connection, table: &str) -> i64 {
 
 #[tauri::command]
 pub async fn get_dashboard_summary(app: AppHandle) -> Result<DashboardSummary, String> {
-    let conn = data::get_connection(&app)?;
-    let projects = data::workspace::list_projects(&conn)?;
-    let targets = data::workspace::list_targets(&conn)?;
-    let findings = data::workspace::list_findings(&conn)?;
+    let ws_conn = data::get_workspace_connection(&app)?;
+    let ti_conn = data::get_threat_intel_connection(&app)?;
+    let projects = data::workspace::list_projects(&ws_conn)?;
+    let targets = data::workspace::list_targets(&ws_conn)?;
+    let findings = data::workspace::list_findings(&ws_conn)?;
     let all_scans = scans::store::list_scans(&app)?;
 
     let mut counts = [0usize; 5];
@@ -527,8 +625,8 @@ pub async fn get_dashboard_summary(app: AppHandle) -> Result<DashboardSummary, S
         active_scans_count: active_scans.len(),
         findings_count: findings.len(),
         critical_count: counts[0],
-        cve_db_count: count_table(&conn, "cves"),
-        attack_techniques_count: count_table(&conn, "attack_techniques"),
+        cve_db_count: count_table(&ti_conn, "cves"),
+        attack_techniques_count: count_table(&ti_conn, "attack_techniques"),
         severity_counts,
         action_items,
         active_scans,
@@ -543,7 +641,7 @@ fn reports_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub async fn list_reports(app: AppHandle) -> Result<Vec<data::reports::ReportRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::reports::list_reports(&conn)
 }
 
@@ -568,9 +666,10 @@ pub async fn generate_report(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "All Projects");
 
-    let conn = data::get_connection(&app)?;
-    let all_targets = data::workspace::list_targets(&conn)?;
-    let all_findings = data::workspace::list_findings(&conn)?;
+    let ws_conn = data::get_workspace_connection(&app)?;
+    let ti_conn = data::get_threat_intel_connection(&app)?;
+    let all_targets = data::workspace::list_targets(&ws_conn)?;
+    let all_findings = data::workspace::list_findings(&ws_conn)?;
     let all_scans = scans::store::list_scans(&app)?;
 
     let targets_count = match scope_project {
@@ -590,7 +689,7 @@ pub async fn generate_report(
     };
     let critical_count = findings.iter().filter(|f| f.severity == "Critical").count();
     let scope_label = scope_project.unwrap_or("All Projects").to_string();
-    let bundles = data::reports::build_report_bundles(&conn, &findings)?;
+    let bundles = data::reports::build_report_bundles(&ti_conn, &findings)?;
     let created_at = data::reports::now_utc();
     let id = data::reports::new_report_id();
 
@@ -636,12 +735,12 @@ pub async fn generate_report(
         created_at,
     };
 
-    data::reports::insert_report(&conn, &record)
+    data::reports::insert_report(&ws_conn, &record)
 }
 
 #[tauri::command]
 pub async fn read_report_content(app: AppHandle, id: String) -> Result<String, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let record = data::reports::get_report(&conn, &id)?
         .ok_or_else(|| format!("Report '{}' not found.", id))?;
     fs::read_to_string(&record.file_path)
@@ -650,7 +749,7 @@ pub async fn read_report_content(app: AppHandle, id: String) -> Result<String, S
 
 #[tauri::command]
 pub async fn open_report_file(app: AppHandle, id: String) -> Result<(), String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let record = data::reports::get_report(&conn, &id)?
         .ok_or_else(|| format!("Report '{}' not found.", id))?;
     app.opener()
@@ -660,7 +759,7 @@ pub async fn open_report_file(app: AppHandle, id: String) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn delete_report(app: AppHandle, id: String) -> Result<bool, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     let Some(file_path) = data::reports::delete_report(&conn, &id)? else {
         return Ok(false);
     };
@@ -678,7 +777,7 @@ pub async fn delete_report(app: AppHandle, id: String) -> Result<bool, String> {
 pub async fn list_custom_tools(
     app: AppHandle,
 ) -> Result<Vec<data::workspace::CustomToolRecord>, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::list_custom_tools(&conn)
 }
 
@@ -687,13 +786,13 @@ pub async fn save_custom_tool(
     app: AppHandle,
     tool: data::workspace::CustomToolRecord,
 ) -> Result<data::workspace::CustomToolRecord, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::save_custom_tool(&conn, &tool)
 }
 
 #[tauri::command]
 pub async fn delete_custom_tool(app: AppHandle, id: String) -> Result<bool, String> {
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_workspace_connection(&app)?;
     data::workspace::delete_custom_tool(&conn, &id)
 }
 
@@ -725,6 +824,38 @@ pub async fn test_llm_connection(settings: AppSettings) -> Result<String, String
     let _reply = runtime.reason("Reply with OK").await?;
     let elapsed_ms = start.elapsed().as_millis();
     Ok(format!("Connected to '{}' ({} ms).", runtime.model(), elapsed_ms))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSyncStatus {
+    pub source: String,
+    pub label: String,
+    pub last_synced: Option<String>,
+    pub row_count: i64,
+}
+
+#[tauri::command]
+pub async fn get_sync_status(app: AppHandle) -> Result<Vec<SourceSyncStatus>, String> {
+    let conn = data::get_threat_intel_connection(&app)?;
+    let sources = [
+        ("nvd", "NVD (CVEs)", "cves"),
+        ("kev", "CISA KEV", "kev"),
+        ("mitre_cti", "MITRE ATT&CK / CAPEC", "attack_techniques"),
+        ("osv", "OSV.dev (Packages)", "osv_vulnerabilities"),
+        ("epss", "FIRST.org EPSS", "epss_scores"),
+    ];
+    let mut out = Vec::with_capacity(sources.len());
+    for (src, label, table) in sources {
+        let last_synced = data::nvd_sync::get_last_synced(&conn, src).ok().flatten();
+        let row_count = count_table(&conn, table);
+        out.push(SourceSyncStatus {
+            source: src.to_string(),
+            label: label.to_string(),
+            last_synced,
+            row_count,
+        });
+    }
+    Ok(out)
 }
 
 #[tauri::command]

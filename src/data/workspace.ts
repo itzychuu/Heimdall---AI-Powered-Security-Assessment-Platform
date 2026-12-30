@@ -76,6 +76,9 @@ export interface CveMappingResult {
   last_modified: string;
   cwe_ids: string[];
   kev: KevInfo | null;
+  epss_score?: number | null;
+  epss_percentile?: number | null;
+  epss_date?: string | null;
   capec_entries: MappedCapec[];
   techniques: MappedTechnique[];
 }
@@ -211,6 +214,13 @@ export interface LocalModelInfo {
   modified_at: string | null;
 }
 
+export interface SourceSyncStatus {
+  source: string;
+  label: string;
+  last_synced: string | null;
+  row_count: number;
+}
+
 export interface AppSettings {
   nvd_api_key: string;
   llm_provider: "local" | "cloud";
@@ -253,6 +263,12 @@ export interface StaticFindingCandidate {
   snippet: string;
 }
 
+export interface CandidateJustification {
+  is_likely_valid: boolean;
+  reasoning: string;
+  quoted_evidence: string;
+}
+
 export interface ProjectContextSummary {
   root: string;
   files: Array<{
@@ -267,10 +283,23 @@ export interface ProjectContextSummary {
   security_relevant_files: string[];
 }
 
+export interface OsvMatch {
+  dependency: {
+    ecosystem: string;
+    name: string;
+    version: string;
+  };
+  osv_id: string;
+  summary: string;
+  severity: string;
+  related_cve_ids: string[];
+}
+
 export interface CodeAnalysisReport {
   source: string;
   context: ProjectContextSummary;
   candidates: StaticFindingCandidate[];
+  dependency_matches: OsvMatch[];
 }
 
 export function formatBytes(bytes: number | null): string {

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::models::ProjectContext;
 
@@ -31,7 +31,7 @@ const PLACEHOLDER_PREFIXES: &[&str] = &[
 
 const INTERPOLATION_PREFIXES: &[&str] = &["${", "{{", "$", "%"];
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StaticFindingCandidate {
     pub rule_id: String,
     pub title: String,

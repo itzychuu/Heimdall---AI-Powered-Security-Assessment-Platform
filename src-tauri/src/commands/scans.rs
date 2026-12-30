@@ -41,7 +41,7 @@ pub async fn run_parallel_scan(
     }
 
     let custom_tools = {
-        let conn = data::get_connection(&app)?;
+        let conn = data::get_workspace_connection(&app)?;
         data::workspace::list_custom_tools(&conn).unwrap_or_default()
     };
 
@@ -111,7 +111,7 @@ pub async fn run_parallel_scan(
     .await
     .map_err(|error| format!("Parallel scan task failed: {}", error))?;
 
-    let conn = data::get_connection(&app)?;
+    let conn = data::get_threat_intel_connection(&app)?;
     let mut results = Vec::with_capacity(outputs.len());
     let mut all_cves = HashSet::new();
     let mut all_kevs = HashSet::new();
@@ -192,7 +192,7 @@ pub async fn start_scan(
     config: ScanConfig,
 ) -> Result<ScanExecutionResult, String> {
     let custom_tool = if crate::tools::registry::get_tool(&config.tool_id).is_none() {
-        let conn = crate::data::get_connection(&app)?;
+        let conn = crate::data::get_workspace_connection(&app)?;
         crate::data::workspace::get_custom_tool(&conn, &config.tool_id)?
     } else {
         None

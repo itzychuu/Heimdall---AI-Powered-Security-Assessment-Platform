@@ -4,15 +4,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::AppHandle;
 
+use crate::analysis::dependencies;
 use crate::analysis::models::ProjectContext;
 use crate::analysis::static_scan::{self, StaticFindingCandidate};
 use crate::analysis::{git, project};
+use crate::data::cve_mapper::{self, OsvMatch};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CodeAnalysisReport {
     pub source: String,
     pub context: ProjectContext,
     pub candidates: Vec<StaticFindingCandidate>,
+    pub dependency_matches: Vec<OsvMatch>,
 }
 
 #[tauri::command]
@@ -23,14 +26,25 @@ pub async fn analyze_project(path: String) -> Result<ProjectContext, String> {
 }
 
 #[tauri::command]
-pub async fn analyze_codebase(path: String) -> Result<CodeAnalysisReport, String> {
+pub async fn analyze_codebase(
+    app: AppHandle,
+    path: String,
+) -> Result<CodeAnalysisReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let context = project::analyze(&path)?;
         let candidates = static_scan::scan_project(&context);
+        let deps = dependencies::parse_manifests(&context);
+        let dependency_matches = if deps.is_empty() {
+            Vec::new()
+        } else {
+            let conn = crate::data::get_threat_intel_connection(&app)?;
+            cve_mapper::match_dependencies_against_osv(&conn, &deps)?
+        };
         Ok(CodeAnalysisReport {
             source: path,
             context,
             candidates,
+            dependency_matches,
         })
     })
     .await
@@ -58,10 +72,18 @@ pub async fn analyze_git_repo(
             git::clone_shallow(&validated_url, &clone_dir)?;
             let context = project::analyze(&clone_dir.to_string_lossy())?;
             let candidates = static_scan::scan_project(&context);
+            let deps = dependencies::parse_manifests(&context);
+            let dependency_matches = if deps.is_empty() {
+                Vec::new()
+            } else {
+                let conn = crate::data::get_threat_intel_connection(&app)?;
+                cve_mapper::match_dependencies_against_osv(&conn, &deps)?
+            };
             Ok(CodeAnalysisReport {
                 source: validated_url,
                 context,
                 candidates,
+                dependency_matches,
             })
         })();
 

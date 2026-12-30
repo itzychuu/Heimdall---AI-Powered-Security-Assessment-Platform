@@ -10,8 +10,10 @@ import {
   type BackendScanResult,
   type BatchScanProgress,
   type BatchScanSummary,
+  type CandidateJustification,
   type CodeAnalysisReport,
   type FindingRecord,
+  type OsvMatch,
   type ProjectAppType,
   type ProjectRecord,
   type ReportRecord,
@@ -83,6 +85,11 @@ export default function ProjectDetails() {
   const [savedCandidateKeys, setSavedCandidateKeys] = useState<
     Record<string, boolean>
   >({});
+  const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
+  const [justifications, setJustifications] = useState<
+    Record<string, CandidateJustification>
+  >({});
+  const [justifyErrors, setJustifyErrors] = useState<Record<string, string>>({});
 
   const [reportError, setReportError] = useState("");
 
@@ -256,6 +263,60 @@ export default function ProjectDetails() {
       setAnalyzeError(String(err));
     } finally {
       setAnalyzingCode(false);
+    }
+  }
+
+  async function handleVerifyCandidate(cand: StaticFindingCandidate) {
+    const key = `${cand.rule_id}-${cand.file}-${cand.line}`;
+    setVerifyingKey(key);
+    setJustifyErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      const res = await invoke<CandidateJustification>(
+        "justify_static_candidate",
+        {
+          candidate: cand,
+          surroundingContext: cand.snippet,
+        },
+      );
+      setJustifications((prev) => ({ ...prev, [key]: res }));
+    } catch (err) {
+      setJustifyErrors((prev) => ({ ...prev, [key]: String(err) }));
+    } finally {
+      setVerifyingKey(null);
+    }
+  }
+
+  async function handleSaveOsvMatch(matchItem: OsvMatch) {
+    if (!project) return;
+    const key = `osv-${matchItem.osv_id}-${matchItem.dependency.name}`;
+    try {
+      const saved = await invoke<FindingRecord>("save_finding", {
+        finding: {
+          id: "",
+          title: `${matchItem.dependency.name}@${matchItem.dependency.version} (${matchItem.osv_id})`,
+          severity: "High",
+          status: "Open",
+          target: analysisReport?.source ?? analyzeInput.trim(),
+          project: project.name,
+          scan_id: "",
+          description:
+            matchItem.summary ||
+            `Vulnerable ${matchItem.dependency.ecosystem} dependency ${matchItem.dependency.name} ${matchItem.dependency.version}.`,
+          evidence: `${matchItem.dependency.ecosystem}: ${matchItem.dependency.name}@${matchItem.dependency.version} (${matchItem.severity || "OSV match"})`,
+          impact: "",
+          remediation: "Upgrade dependency to a fixed version per OSV advisory.",
+          cve_ids: matchItem.related_cve_ids.join(","),
+          cwe_ids: "",
+        },
+      });
+      setFindings((current) => [saved, ...current]);
+      setSavedCandidateKeys((current) => ({ ...current, [key]: true }));
+    } catch (err) {
+      setAnalyzeError(String(err));
     }
   }
 
@@ -1146,7 +1207,61 @@ export default function ProjectDetails() {
                     <span className="cve-chip">
                       Static Leads: {analysisReport.candidates.length}
                     </span>
+                    <span className="cve-chip">
+                      Dependency Matches:{" "}
+                      {(analysisReport.dependency_matches ?? []).length}
+                    </span>
                   </div>
+
+                  {(analysisReport.dependency_matches ?? []).length > 0 && (
+                    <div className="cve-tech-list">
+                      {(analysisReport.dependency_matches ?? []).map((m) => {
+                        const key = `osv-${m.osv_id}-${m.dependency.name}`;
+                        return (
+                          <div key={key} className="cve-tech-item">
+                            <div
+                              className="cve-tech-head"
+                              style={{ justifyContent: "space-between" }}
+                            >
+                              <div>
+                                <strong>
+                                  {m.dependency.name}@{m.dependency.version}
+                                </strong>{" "}
+                                <span className="cve-chip">{m.osv_id}</span>{" "}
+                                <span className="cve-chip">
+                                  {m.dependency.ecosystem}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                disabled={Boolean(savedCandidateKeys[key])}
+                                onClick={() => handleSaveOsvMatch(m)}
+                              >
+                                {savedCandidateKeys[key]
+                                  ? "Saved"
+                                  : "Save as Finding"}
+                              </button>
+                            </div>
+                            <p
+                              style={{
+                                margin: "6px 0 4px",
+                                fontSize: "11px",
+                                color: "#8f887c",
+                              }}
+                            >
+                              {m.summary || "Vulnerable package range matched."}
+                            </p>
+                            {m.related_cve_ids.length > 0 && (
+                              <code style={{ fontSize: "11px", color: "#b8b1a5" }}>
+                                {m.related_cve_ids.join(", ")}
+                              </code>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {analysisReport.candidates.length === 0 ? (
                     <p style={{ color: "#8f887c", fontSize: "12px" }}>
@@ -1167,16 +1282,28 @@ export default function ProjectDetails() {
                                 <span className="cve-chip">{cand.severity}</span>{" "}
                                 <span className="cve-chip">{cand.cwe_id}</span>
                               </div>
-                              <button
-                                type="button"
-                                className="secondary-button"
-                                disabled={Boolean(savedCandidateKeys[key])}
-                                onClick={() => handleSaveCandidate(cand)}
-                              >
-                                {savedCandidateKeys[key]
-                                  ? "Saved"
-                                  : "Save as Finding"}
-                              </button>
+                              <div style={{ display: "flex", gap: "6px" }}>
+                                <button
+                                  type="button"
+                                  className="secondary-button"
+                                  disabled={verifyingKey === key}
+                                  onClick={() => handleVerifyCandidate(cand)}
+                                >
+                                  {verifyingKey === key
+                                    ? "Verifying..."
+                                    : "Verify with AI"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="secondary-button"
+                                  disabled={Boolean(savedCandidateKeys[key])}
+                                  onClick={() => handleSaveCandidate(cand)}
+                                >
+                                  {savedCandidateKeys[key]
+                                    ? "Saved"
+                                    : "Save as Finding"}
+                                </button>
+                              </div>
                             </div>
                             <p
                               style={{
@@ -1190,6 +1317,36 @@ export default function ProjectDetails() {
                             <code style={{ fontSize: "11px", color: "#b8b1a5" }}>
                               {cand.snippet}
                             </code>
+                            {justifyErrors[key] && (
+                              <p
+                                className="form-error"
+                                style={{ marginTop: "6px", fontSize: "11px" }}
+                              >
+                                AI verify failed: {justifyErrors[key]}
+                              </p>
+                            )}
+                            {justifications[key] && (
+                              <div
+                                style={{
+                                  marginTop: "6px",
+                                  padding: "6px 8px",
+                                  borderRadius: "4px",
+                                  border: "1px solid #2b2925",
+                                  fontSize: "11px",
+                                  color: justifications[key].is_likely_valid
+                                    ? "#f5b87a"
+                                    : "#7dd3fc",
+                                }}
+                              >
+                                <strong>
+                                  {justifications[key].is_likely_valid
+                                    ? "Likely Valid Issue"
+                                    : "Likely False Positive"}
+                                  :
+                                </strong>{" "}
+                                {justifications[key].reasoning}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

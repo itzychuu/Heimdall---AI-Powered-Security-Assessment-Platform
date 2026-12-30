@@ -84,6 +84,9 @@ pub fn resolve_finding_mappings(
                     last_modified: String::new(),
                     cwe_ids,
                     kev: None,
+                    epss_score: None,
+                    epss_percentile: None,
+                    epss_date: None,
                     capec_entries,
                     techniques,
                 });
@@ -693,6 +696,9 @@ mod tests {
                     date_added: "2024-02-01".to_string(),
                     known_ransomware: "Known".to_string(),
                 }),
+                epss_score: None,
+                epss_percentile: None,
+                epss_date: None,
                 capec_entries: Vec::new(),
                 techniques: vec![MappedTechnique {
                     technique_id: "T1189".to_string(),

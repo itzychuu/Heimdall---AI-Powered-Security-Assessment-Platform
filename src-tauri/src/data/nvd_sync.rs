@@ -528,7 +528,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn parse_iso8601_utc_secs(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso8601_utc_secs(s: &str) -> Option<i64> {
     let s = s.trim();
     if s.len() < 19 {
         return None;

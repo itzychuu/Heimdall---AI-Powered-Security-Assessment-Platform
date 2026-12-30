@@ -5,11 +5,28 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+use std::time::Duration;
+
 use super::nvd_sync;
 
-const SYNC_SOURCE_KEV: &str = "kev";
-const SYNC_SOURCE_MITRE_CTI: &str = "mitre_cti";
+pub const SYNC_SOURCE_KEV: &str = "kev";
+pub const SYNC_SOURCE_MITRE_CTI: &str = "mitre_cti";
 const SYNC_SOURCE_MITRE_MITIGATIONS: &str = "mitre_mitigations";
+pub const DAILY_REFRESH_SECS: i64 = 24 * 60 * 60;
+const KEV_FEED_URL: &str =
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+
+/// Returns true if `source` has never synced, has an unparseable timestamp,
+/// or is at least `max_age_secs` older than `now_secs`.
+pub fn is_source_stale(conn: &Connection, source: &str, max_age_secs: i64, now_secs: i64) -> bool {
+    match nvd_sync::get_last_synced(conn, source) {
+        Ok(Some(ts)) => match nvd_sync::parse_iso8601_utc_secs(&ts) {
+            Some(last_secs) => now_secs.saturating_sub(last_secs) >= max_age_secs,
+            None => true,
+        },
+        _ => true,
+    }
+}
 
 fn table_row_count(conn: &Connection, table: &str) -> Result<i64, String> {
     let sql = match table {
@@ -27,33 +44,29 @@ pub fn seed_static_feeds(
     conn: &Connection,
     data_dir: &Path,
 ) -> (Option<usize>, Option<(usize, usize)>, Option<(usize, usize)>) {
-    let now = nvd_sync::format_unix_utc(nvd_sync::current_unix_secs());
+    let now_secs = nvd_sync::current_unix_secs();
+    let now = nvd_sync::format_unix_utc(now_secs);
 
-    let kev_loaded = match (
-        nvd_sync::get_last_synced(conn, SYNC_SOURCE_KEV),
-        table_row_count(conn, "kev"),
-    ) {
-        (Ok(None), Ok(0)) => {
-            let kev_path = data_dir.join("kev.json");
-            match load_kev(conn, &kev_path) {
-                Ok(written) => {
-                    if let Err(err) = nvd_sync::set_last_synced(conn, SYNC_SOURCE_KEV, &now) {
-                        eprintln!("seed_static_feeds: failed to record kev sync_state: {}", err);
-                    }
-                    eprintln!("seed_static_feeds: loaded {} KEV record(s)", written);
-                    Some(written)
+    // KEV refreshes when empty OR stale (>24h), unlike MITRE CTI which seeds once ever.
+    let kev_stale = is_source_stale(conn, SYNC_SOURCE_KEV, DAILY_REFRESH_SECS, now_secs)
+        || matches!(table_row_count(conn, "kev"), Ok(0));
+    let kev_loaded = if kev_stale {
+        let kev_path = data_dir.join("kev.json");
+        match load_kev(conn, &kev_path) {
+            Ok(written) => {
+                if let Err(err) = nvd_sync::set_last_synced(conn, SYNC_SOURCE_KEV, &now) {
+                    eprintln!("seed_static_feeds: failed to record kev sync_state: {}", err);
                 }
-                Err(err) => {
-                    eprintln!("seed_static_feeds: failed to load KEV feed: {}", err);
-                    None
-                }
+                eprintln!("seed_static_feeds: loaded {} KEV record(s)", written);
+                Some(written)
+            }
+            Err(err) => {
+                eprintln!("seed_static_feeds: failed to load KEV feed: {}", err);
+                None
             }
         }
-        (Ok(Some(_)), _) | (_, Ok(_)) => None,
-        (Err(err), _) | (_, Err(err)) => {
-            eprintln!("seed_static_feeds: failed checking KEV state: {}", err);
-            None
-        }
+    } else {
+        None
     };
 
     let mitre_loaded = match (
@@ -122,6 +135,104 @@ pub fn seed_static_feeds(
     };
 
     (kev_loaded, mitre_loaded, mitigations_loaded)
+}
+
+/// Replaces the entire `kev` table contents atomically inside one transaction
+/// so removed upstream entries do not linger and failures leave prior rows intact.
+pub fn replace_kev_from_json(conn: &Connection, contents: &str) -> Result<usize, String> {
+    if contents.trim().is_empty() {
+        return Err("KEV JSON content is empty.".to_string());
+    }
+    let root: Value = serde_json::from_str(contents)
+        .map_err(|error| format!("Failed to parse KEV JSON: {}", error))?;
+    let vulnerabilities = root
+        .get("vulnerabilities")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "KEV JSON is missing a top-level 'vulnerabilities' array.".to_string())?;
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("Failed to start KEV replace transaction: {}", error))?;
+
+    tx.execute("DELETE FROM kev", [])
+        .map_err(|error| format!("Failed to clear stale KEV rows: {}", error))?;
+
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO kev (cve_id, vendor_project, product, date_added, known_ransomware)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(cve_id) DO UPDATE SET
+                     vendor_project = excluded.vendor_project,
+                     product = excluded.product,
+                     date_added = excluded.date_added,
+                     known_ransomware = excluded.known_ransomware",
+            )
+            .map_err(|error| format!("Failed to prepare KEV insert statement: {}", error))?;
+
+        for item in vulnerabilities {
+            let Some(cve_id) = item
+                .get("cveID")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                skipped += 1;
+                continue;
+            };
+            let vendor_project = item.get("vendorProject").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let product = item.get("product").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let date_added = item.get("dateAdded").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let known_ransomware = item
+                .get("knownRansomwareCampaignUse")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+
+            stmt.execute(params![cve_id, vendor_project, product, date_added, known_ransomware])
+                .map_err(|error| format!("Failed to insert KEV entry '{}': {}", cve_id, error))?;
+            written += 1;
+        }
+    }
+
+    tx.commit()
+        .map_err(|error| format!("Failed to commit KEV replace transaction: {}", error))?;
+
+    if skipped > 0 {
+        eprintln!("replace_kev_from_json: skipped {} invalid KEV record(s)", skipped);
+    }
+
+    Ok(written)
+}
+
+pub async fn refresh_kev_live(conn: &Connection) -> Result<usize, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(60))
+        .user_agent("Heimdall-Security-Platform/0.1")
+        .build()
+        .map_err(|e| format!("Failed to build KEV HTTP client: {}", e))?;
+
+    let resp = client
+        .get(KEV_FEED_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch live KEV feed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("KEV feed returned HTTP status {}.", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read KEV response body: {}", e))?;
+
+    let written = replace_kev_from_json(conn, &body)?;
+    let now = nvd_sync::format_unix_utc(nvd_sync::current_unix_secs());
+    nvd_sync::set_last_synced(conn, SYNC_SOURCE_KEV, &now)?;
+    eprintln!("refresh_kev_live: refreshed {} KEV record(s)", written);
+    Ok(written)
 }
 
 pub fn load_kev(conn: &Connection, path: &Path) -> Result<usize, String> {
@@ -994,5 +1105,36 @@ mod tests {
         assert_eq!(kev_count_after, kev_count);
         assert_eq!(tech_count_after, tech_count);
         assert_eq!(capec_count_after, capec_count);
+    }
+
+    #[test]
+    fn test_kev_staleness_gate_and_replace() {
+        let conn = Connection::open_in_memory().expect("open db");
+        init_schema(&conn).expect("init schema");
+
+        let now = nvd_sync::current_unix_secs();
+        assert!(is_source_stale(&conn, SYNC_SOURCE_KEV, DAILY_REFRESH_SECS, now));
+
+        let fresh_ts = nvd_sync::format_unix_utc(now - 3600);
+        nvd_sync::set_last_synced(&conn, SYNC_SOURCE_KEV, &fresh_ts).unwrap();
+        assert!(!is_source_stale(&conn, SYNC_SOURCE_KEV, DAILY_REFRESH_SECS, now));
+
+        let stale_ts = nvd_sync::format_unix_utc(now - DAILY_REFRESH_SECS - 60);
+        nvd_sync::set_last_synced(&conn, SYNC_SOURCE_KEV, &stale_ts).unwrap();
+        assert!(is_source_stale(&conn, SYNC_SOURCE_KEV, DAILY_REFRESH_SECS, now));
+
+        // Verify full replace removes stale rows atomically.
+        let v1 = r#"{"vulnerabilities":[
+            {"cveID":"CVE-2024-0001","vendorProject":"V1","product":"P1","dateAdded":"2024-01-01","knownRansomwareCampaignUse":"Unknown"},
+            {"cveID":"CVE-2024-0002","vendorProject":"V2","product":"P2","dateAdded":"2024-01-02","knownRansomwareCampaignUse":"Known"}
+        ]}"#;
+        assert_eq!(replace_kev_from_json(&conn, v1).unwrap(), 2);
+
+        let v2 = r#"{"vulnerabilities":[
+            {"cveID":"CVE-2024-0002","vendorProject":"V2","product":"P2","dateAdded":"2024-01-02","knownRansomwareCampaignUse":"Known"}
+        ]}"#;
+        assert_eq!(replace_kev_from_json(&conn, v2).unwrap(), 1);
+        let remaining: i64 = conn.query_row("SELECT COUNT(*) FROM kev", [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, 1);
     }
 }

@@ -26,7 +26,7 @@ fn resolve_tool_command(app: &AppHandle, tool_id: &str) -> Result<(String, Strin
     if let Some(tool) = registry::get_tool(tool_id) {
         return Ok((tool.name.to_string(), tool.command.to_string()));
     }
-    let conn = data::get_connection(app)?;
+    let conn = data::get_workspace_connection(app)?;
     if let Some(custom) = data::workspace::get_custom_tool(&conn, tool_id)? {
         return Ok((custom.name, custom.command));
     }
@@ -48,7 +48,7 @@ pub async fn detect_tools(app: AppHandle) -> Vec<ToolDetectionResult> {
         })
         .collect();
 
-    if let Ok(conn) = data::get_connection(&app) {
+    if let Ok(conn) = data::get_workspace_connection(&app) {
         if let Ok(custom_tools) = data::workspace::list_custom_tools(&conn) {
             for tool in custom_tools {
                 let detected = detector::detect_command(&tool.command);

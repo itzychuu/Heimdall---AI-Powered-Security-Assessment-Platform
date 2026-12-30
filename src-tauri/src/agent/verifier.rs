@@ -2,6 +2,57 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::models::AssessmentScope;
+use crate::agent::planner;
+use crate::agent::runtime::AgentRuntime;
+use crate::analysis::static_scan::StaticFindingCandidate;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CandidateJustification {
+    pub is_likely_valid: bool,
+    pub reasoning: String,
+    pub quoted_evidence: String,
+}
+
+pub fn parse_candidate_justification(raw: &str) -> Result<CandidateJustification, String> {
+    let json_str = planner::extract_json(raw)?;
+    let parsed: CandidateJustification = serde_json::from_str(json_str)
+        .map_err(|e| format!("Malformed AI justification response: {}", e))?;
+    if parsed.reasoning.trim().is_empty() || parsed.quoted_evidence.trim().is_empty() {
+        return Err("AI justification response is missing reasoning or quoted_evidence.".to_string());
+    }
+    Ok(parsed)
+}
+
+pub async fn justify_candidate(
+    runtime: &AgentRuntime,
+    candidate: &StaticFindingCandidate,
+    surrounding_context: &str,
+) -> Result<CandidateJustification, String> {
+    let context = if surrounding_context.trim().is_empty() {
+        candidate.snippet.as_str()
+    } else {
+        surrounding_context
+    };
+    let prompt = format!(
+        "You are Heimdall's static-analysis triage verifier.\n\
+         Evaluate whether the flagged line represents a real security issue or a likely false positive.\n\
+         Return ONLY valid JSON matching this exact schema (no extra text):\n\
+         {{\n  \"is_likely_valid\": true or false,\n  \"reasoning\": \"one concise sentence\",\n  \"quoted_evidence\": \"exact line in question\"\n}}\n\n\
+         Rule: {} ({}, {})\n\
+         File: {}:{}\n\
+         Flagged snippet: {}\n\
+         Surrounding context:\n{}\n",
+        candidate.title,
+        candidate.rule_id,
+        candidate.cwe_id,
+        candidate.file,
+        candidate.line,
+        candidate.snippet,
+        context
+    );
+    let raw = runtime.reason_with_images(&prompt, &[], true).await?;
+    parse_candidate_justification(&raw)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationProposal {
@@ -252,5 +303,23 @@ mod tests {
         assert_eq!(refs[0].title, "Demo RCE");
 
         assert!(parse_searchsploit_json("not json").is_empty());
+    }
+
+    #[test]
+    fn test_parse_candidate_justification_valid_and_malformed() {
+        let valid = r#"```json
+        {
+            "is_likely_valid": false,
+            "reasoning": "The line reads an environment variable rather than hardcoding a secret.",
+            "quoted_evidence": "api_key = os.getenv(\"API_KEY\")"
+        }
+        ```"#;
+        let parsed = parse_candidate_justification(valid).unwrap();
+        assert!(!parsed.is_likely_valid);
+        assert!(parsed.reasoning.contains("environment variable"));
+        assert!(parsed.quoted_evidence.contains("os.getenv"));
+
+        assert!(parse_candidate_justification("not valid json at all").is_err());
+        assert!(parse_candidate_justification(r#"{"is_likely_valid":true,"reasoning":"","quoted_evidence":"x"}"#).is_err());
     }
 }

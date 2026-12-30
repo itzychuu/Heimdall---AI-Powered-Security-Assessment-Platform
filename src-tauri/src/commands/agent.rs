@@ -549,11 +549,30 @@ mod tests {
 // --- Phase 6: Safe Approval-Gated Verification Agent ---
 
 #[tauri::command]
+pub async fn justify_static_candidate(
+    app: tauri::AppHandle,
+    candidate: crate::analysis::static_scan::StaticFindingCandidate,
+    surrounding_context: Option<String>,
+) -> Result<crate::agent::verifier::CandidateJustification, String> {
+    let settings = crate::commands::data::load_settings(&app)?;
+    let runtime = AgentRuntime::from_config(
+        &settings.llm_provider,
+        &settings.ollama_url,
+        &settings.ollama_model,
+        &settings.cloud_api_url,
+        &settings.cloud_api_key,
+        &settings.cloud_model,
+    )?;
+    let context = surrounding_context.unwrap_or_default();
+    crate::agent::verifier::justify_candidate(&runtime, &candidate, &context).await
+}
+
+#[tauri::command]
 pub async fn propose_verification_checks(
     app: tauri::AppHandle,
     finding_id: String,
 ) -> Result<Vec<crate::agent::verifier::VerificationProposal>, String> {
-    let conn = crate::data::get_connection(&app)?;
+    let conn = crate::data::get_workspace_connection(&app)?;
     let finding = crate::data::workspace::get_finding(&conn, &finding_id)?
         .ok_or_else(|| format!("Finding '{}' not found.", finding_id))?;
 
@@ -587,7 +606,7 @@ pub async fn run_verification_check(
     proposal: crate::agent::verifier::VerificationProposal,
     append_evidence: bool,
 ) -> Result<crate::agent::verifier::VerificationOutcome, String> {
-    let conn = crate::data::get_connection(&app)?;
+    let conn = crate::data::get_workspace_connection(&app)?;
     let mut finding = crate::data::workspace::get_finding(&conn, &finding_id)?
         .ok_or_else(|| format!("Finding '{}' not found.", finding_id))?;
 
